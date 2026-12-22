@@ -9,18 +9,23 @@ on:
         type: string
 
 jobs:
-  release:
+  pack:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      PACKAGE_VERSION: ${{ inputs.version }}
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: "10.0.x"
-          dotnet-quality: "preview"
 
       - name: Restore
         run: dotnet restore
@@ -29,7 +34,10 @@ jobs:
         run: dotnet build --configuration Release /p:GeneratePackageOnBuild=false
 
       - name: Pack
-        run: dotnet pack --configuration Release --no-build /p:PackageVersion=${{ inputs.version }} /p:ContinuousIntegrationBuild=true /p:GeneratePackageOnBuild=false -o ./artifacts
+        run: >
+          dotnet pack --configuration Release --no-build
+          /p:PackageVersion="$PACKAGE_VERSION"
+          /p:ContinuousIntegrationBuild=true /p:GeneratePackageOnBuild=false -o ./artifacts
 
       - name: Validate package contents
         shell: pwsh
@@ -39,10 +47,40 @@ jobs:
         run: >
           dotnet build tests/EventStoreCore.PackageSmoke/EventStoreCore.PackageSmoke.csproj
           --configuration Release
-          /p:PackageVersion=${{ inputs.version }}
-          /p:RestoreAdditionalProjectSources=${{ github.workspace }}/artifacts
+          /p:PackageVersion="$PACKAGE_VERSION"
+          /p:RestoreAdditionalProjectSources="$GITHUB_WORKSPACE/artifacts"
+
+      - name: Upload validated packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nuget-packages
+          path: artifacts/*.nupkg
+          if-no-files-found: error
+
+  publish:
+    needs: pack
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      - name: Setup .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Download validated packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nuget-packages
+          path: artifacts
+
+      - name: Sign in with NuGet Trusted Publishing
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
+        id: login
+        with:
+          user: EdvardJinder
 
       - name: Push to NuGet
         env:
-          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
         run: dotnet nuget push "./artifacts/*.nupkg" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate
