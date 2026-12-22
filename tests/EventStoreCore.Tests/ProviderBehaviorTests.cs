@@ -1,6 +1,8 @@
+using System.Data.Common;
 using EventStoreCore;
 using EventStoreCore.Abstractions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using PostgresExtensions = EventStoreCore.Postgres.ModelBuilderExtensions;
 using SqlServerExtensions = EventStoreCore.SqlServer.ModelBuilderExtensions;
 
@@ -296,15 +298,133 @@ public class ProviderBehaviorTests : IClassFixture<PostgresFixture>, IClassFixtu
         await verification.Database.EnsureDeletedAsync(TestContext.Current.CancellationToken);
     }
 
-    private DbContext CreateContext(ProviderKind provider)
+    [Theory]
+    [InlineData(ProviderKind.Postgres, ExpectedVersionMode.NoStream)]
+    [InlineData(ProviderKind.Postgres, ExpectedVersionMode.Exact)]
+    [InlineData(ProviderKind.Postgres, ExpectedVersionMode.StreamExists)]
+    [InlineData(ProviderKind.Postgres, ExpectedVersionMode.Any)]
+    [InlineData(ProviderKind.SqlServer, ExpectedVersionMode.NoStream)]
+    [InlineData(ProviderKind.SqlServer, ExpectedVersionMode.Exact)]
+    [InlineData(ProviderKind.SqlServer, ExpectedVersionMode.StreamExists)]
+    [InlineData(ProviderKind.SqlServer, ExpectedVersionMode.Any)]
+    public async Task IdempotentAppend_RecoversCommitBetweenEventIdAndStreamReads(
+        ProviderKind provider, ExpectedVersionMode mode)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var writer = CreateContext(provider);
+        await writer.Database.EnsureCreatedAsync(ct);
+        var streamId = Guid.NewGuid();
+        var existingStream = mode != ExpectedVersionMode.NoStream;
+        if (existingStream)
+        {
+            await writer.Streams.AppendAsync(
+                streamId, ExpectedVersion.NoStream, [new SampleEvent { Name = "seed" }], ct);
+        }
+
+        var operation = new AppendOperation(
+            streamId,
+            mode switch
+            {
+                ExpectedVersionMode.NoStream => ExpectedVersion.NoStream,
+                ExpectedVersionMode.Exact => ExpectedVersion.Exact(1),
+                ExpectedVersionMode.StreamExists => ExpectedVersion.StreamExists,
+                ExpectedVersionMode.Any => ExpectedVersion.Any,
+                _ => throw new ArgumentOutOfRangeException(nameof(mode))
+            },
+            [
+                new SampleEvent { Name = "first" }.WithEventId(Guid.NewGuid()),
+                new SampleEvent { Name = "second" }.WithEventId(Guid.NewGuid())
+            ]);
+        var commit = new CommitBeforeStreamRead(() => writer.Streams.AppendAsync(operation, ct));
+        await using var retry = CreateContext(provider, commit);
+
+        var result = await retry.Streams.AppendAsync(operation, ct);
+
+        Assert.NotNull(commit.Result);
+        Assert.False(commit.Result.WasAlreadyCommitted);
+        Assert.True(result.WasAlreadyCommitted);
+        Assert.Equal(commit.Result.PreviousVersion, result.PreviousVersion);
+        Assert.Equal(commit.Result.CurrentVersion, result.CurrentVersion);
+        Assert.Equal(commit.Result.Events, result.Events);
+        Assert.False(retry.ChangeTracker.HasChanges());
+        Assert.Equal(existingStream ? 3 : 2, await writer.Set<DbEvent>().CountAsync(e => e.StreamId == streamId, ct));
+        await writer.Database.EnsureDeletedAsync(ct);
+    }
+
+    [Theory]
+    [MemberData(nameof(Providers))]
+    public async Task IdempotentAppend_RejectsConflictingCommitsBetweenEventIdAndStreamReads(ProviderKind provider)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var writer = CreateContext(provider);
+        await writer.Database.EnsureCreatedAsync(ct);
+
+        var tenantId = Guid.NewGuid();
+        async Task<AppendResult> Race(Guid winningId, params object[] competingEvents)
+        {
+            var streamId = Guid.NewGuid();
+            var winner = new AppendOperation(streamId, ExpectedVersion.NoStream,
+                [new SampleEvent { Name = "winner" }.WithEventId(winningId)]) { TenantId = tenantId };
+            var competitor = new AppendOperation(streamId, ExpectedVersion.NoStream, competingEvents)
+            {
+                TenantId = tenantId
+            };
+            var commit = new CommitBeforeStreamRead(() => writer.Streams.AppendAsync(winner, ct));
+            await using var competing = CreateContext(provider, commit);
+            return await competing.Streams.AppendAsync(competitor, ct);
+        }
+
+        var otherWriter = await Assert.ThrowsAsync<EventStoreConcurrencyException>(
+            () => Race(Guid.NewGuid(), new SampleEvent { Name = "different" }.WithEventId(Guid.NewGuid())));
+        Assert.Equal(ExpectedVersion.NoStream, otherWriter.ExpectedVersion);
+        Assert.Equal(1, otherWriter.ActualVersion);
+
+        var reusedId = Guid.NewGuid();
+        var conflict = await Assert.ThrowsAsync<EventStoreIdempotencyConflictException>(
+            () => Race(reusedId, new SampleEvent { Name = "different" }.WithEventId(reusedId)));
+        Assert.Equal(reusedId, conflict.EventId);
+
+        var sharedId = Guid.NewGuid();
+        var partial = await Assert.ThrowsAsync<EventStoreIdempotencyConflictException>(
+            () => Race(sharedId,
+                new SampleEvent { Name = "new" }.WithEventId(Guid.NewGuid()),
+                new SampleEvent { Name = "winner" }.WithEventId(sharedId)));
+        Assert.Equal(sharedId, partial.EventId);
+        Assert.Equal(3, await writer.Set<DbEvent>().CountAsync(e => e.TenantId == tenantId, ct));
+        await writer.Database.EnsureDeletedAsync(ct);
+    }
+
+    // Let the other context commit after the ID lookup missed, before EF reads the stream.
+    private sealed class CommitBeforeStreamRead(Func<Task<AppendResult>> commit) : DbCommandInterceptor
+    {
+        public AppendResult? Result { get; private set; }
+
+        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (Result is null && command.CommandText.Contains("Streams", StringComparison.Ordinal))
+            {
+                Result = await commit();
+            }
+
+            return result;
+        }
+    }
+
+    private DbContext CreateContext(ProviderKind provider, params IInterceptor[] interceptors)
     {
         return provider switch
         {
             ProviderKind.Postgres => new PostgresContext(new DbContextOptionsBuilder<PostgresContext>()
                 .UseNpgsql(_postgresFixture.ConnectionString)
+                .AddInterceptors(interceptors)
                 .Options),
             ProviderKind.SqlServer => new SqlServerContext(new DbContextOptionsBuilder<SqlServerContext>()
                 .UseSqlServer(_sqlServerFixture.ConnectionString)
+                .AddInterceptors(interceptors)
                 .Options),
             _ => throw new ArgumentOutOfRangeException(nameof(provider), provider, null)
         };
