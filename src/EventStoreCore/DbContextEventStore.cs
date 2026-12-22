@@ -242,10 +242,7 @@ internal sealed class DbContextEventStore(DbContext db) : IEventStore
             .OfType<EventToAppend>()
             .Any(append => append.EventId.HasValue);
         var preparedEvents = hasCallerEventIds ? PrepareEvents(eventList) : [];
-        if (hasCallerEventIds)
-        {
-            ValidateEventIds(preparedEvents);
-        }
+        var suppliedIds = hasCallerEventIds ? ValidateEventIds(preparedEvents) : null;
 
         var pendingChanges = CapturePendingChanges();
         ValidateNoPendingTargetChanges(
@@ -254,13 +251,11 @@ internal sealed class DbContextEventStore(DbContext db) : IEventStore
             streamId,
             tenantId);
 
-        var eventRetry = await TryResolveEventIdRetryAsync(
-            streamType,
-            streamId,
-            tenantId,
-            expectedVersion,
-            preparedEvents,
-            cancellationToken);
+        Task<AppendResult?> ResolveRetryAsync(Exception? conflict = null) =>
+            TryResolveEventIdRetryAsync(
+                streamType, streamId, tenantId, expectedVersion, preparedEvents, cancellationToken, conflict);
+
+        var eventRetry = await ResolveRetryAsync();
         if (eventRetry is not null)
         {
             return eventRetry;
@@ -270,6 +265,18 @@ internal sealed class DbContextEventStore(DbContext db) : IEventStore
             .Where(x => x.TenantId == tenantId && x.StreamType == streamType)
             .Include(x => x.Events)
             .FirstOrDefaultAsync(x => x.Id == streamId, cancellationToken);
+
+        // A writer may have committed between the ID lookup and the stream read.
+        // Verify the entire batch before checking the version or tracking duplicate IDs.
+        if (suppliedIds is not null && stream is not null
+            && stream.Events.Any(e => suppliedIds.Contains(e.EventId)))
+        {
+            eventRetry = await ResolveRetryAsync();
+            if (eventRetry is not null)
+            {
+                return eventRetry;
+            }
+        }
 
         stream = expectedVersion.Mode switch
         {
@@ -325,14 +332,7 @@ internal sealed class DbContextEventStore(DbContext db) : IEventStore
         {
             DetachAppendEntries(appendEntries);
 
-            eventRetry = await TryResolveEventIdRetryAsync(
-                streamType,
-                streamId,
-                tenantId,
-                expectedVersion,
-                preparedEvents,
-                cancellationToken,
-                ex);
+            eventRetry = await ResolveRetryAsync(ex);
             if (eventRetry is not null)
             {
                 return eventRetry;
@@ -607,11 +607,10 @@ internal sealed class DbContextEventStore(DbContext db) : IEventStore
         }).ToArray();
     }
 
-    private static void ValidateEventIds(IEnumerable<PreparedEvent> events)
+    private static HashSet<Guid> ValidateEventIds(PreparedEvent[] events)
     {
-        var eventList = events.ToArray();
-        if (eventList.Any(@event => @event.EventId.HasValue)
-            && eventList.Any(@event => !@event.EventId.HasValue))
+        if (events.Any(@event => @event.EventId.HasValue)
+            && events.Any(@event => !@event.EventId.HasValue))
         {
             throw new ArgumentException(
                 "Every event in a retryable append must have a caller-supplied identifier.",
@@ -619,7 +618,7 @@ internal sealed class DbContextEventStore(DbContext db) : IEventStore
         }
 
         var eventIds = new HashSet<Guid>();
-        foreach (var @event in eventList)
+        foreach (var @event in events)
         {
             if (@event.EventId == Guid.Empty)
             {
@@ -633,6 +632,8 @@ internal sealed class DbContextEventStore(DbContext db) : IEventStore
                     nameof(events));
             }
         }
+
+        return eventIds;
     }
 
     private async Task<AppendResult?> TryResolveEventIdRetryAsync(
