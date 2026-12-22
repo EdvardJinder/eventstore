@@ -16,3 +16,14 @@ Use this checklist when preparing a package release:
       dependency metadata with the package-consumer smoke tests.
 - [ ] Record intentional public API changes in the compatibility baseline before
       publishing.
+
+## NuGet publication
+
+The manual `release-nuget.yml` workflow uses [NuGet Trusted Publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing).
+The policy for the NuGet user `EdvardJinder` must match the GitHub owner
+`EdvardJinder`, repository `eventstore`, and workflow file `release-nuget.yml`.
+Leave the environment field empty while the publish job has no GitHub environment.
+
+The pack job validates the packages and builds the consumer. Only the publish
+job can request a short-lived NuGet key. If sign-in fails, check the policy
+and workflow identity. The workflow does not read a stored NuGet API key.
