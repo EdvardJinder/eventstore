@@ -64,8 +64,10 @@ public sealed class EntityOutboxRegressionTests(PostgresFixture postgres) : ICla
             SourceEntityType = "manual", SourceEntityKey = $"{{\"Id\":\"{invoice.Id}\"}}"
         };
         db.Add(manual);
+        var originalBehavior = db.Database.AutoTransactionBehavior;
         var error = await Assert.ThrowsAsync<DbUpdateException>(() => Save(db, useAsync));
         Assert.Equal("23505", Assert.IsType<PostgresException>(error.InnerException).SqlState);
+        Assert.Equal(originalBehavior, db.Database.AutoTransactionBehavior);
         Assert.Same(manual, Assert.Single(db.ChangeTracker.Entries<DbOutboxMessage>()).Entity);
         Assert.Equal(EntityState.Added, db.Entry(manual).State);
         Assert.Equal(EntityState.Modified, db.Entry(invoice).State);
@@ -80,11 +82,18 @@ public sealed class EntityOutboxRegressionTests(PostgresFixture postgres) : ICla
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task Factory_exception_after_partial_capture_allows_retry(bool useAsync)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task Factory_exception_after_partial_capture_allows_retry(bool useAsync, bool registerStreamsFirst)
     {
         var services = Services();
+        if (registerStreamsFirst)
+        {
+            services.AddEventStore(builder => builder.ExistingDbContext<Billing>());
+        }
+
         var calls = 0;
         services.AddEntityOutbox<Billing>(builder => builder.For<Report>().On(on => on.Added(change =>
             ++calls == 2 ? throw new InvalidOperationException("factory") : new Generated(change.Entity.Id))));
@@ -93,12 +102,15 @@ public sealed class EntityOutboxRegressionTests(PostgresFixture postgres) : ICla
         var db = scope.ServiceProvider.GetRequiredService<Billing>();
         await db.Database.EnsureCreatedAsync(Token);
         db.AddRange(new Report(), new Report());
+        var originalBehavior = db.Database.AutoTransactionBehavior;
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => Save(db, useAsync));
         Assert.Equal("factory", error.Message);
         Assert.Empty(db.ChangeTracker.Entries<DbOutboxMessage>());
+        Assert.Equal(originalBehavior, db.Database.AutoTransactionBehavior);
         await Save(db, useAsync);
         Assert.Equal(4, calls);
         Assert.Equal(2, db.Set<DbOutboxMessage>().Local.Count);
+        Assert.Equal(originalBehavior, db.Database.AutoTransactionBehavior);
     }
 
     [Theory]
@@ -115,11 +127,13 @@ public sealed class EntityOutboxRegressionTests(PostgresFixture postgres) : ICla
         var missing = new Invoice();
         db.Attach(missing);
         missing.State = "review";
+        var originalBehavior = db.Database.AutoTransactionBehavior;
 
         await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => Save(db, useAsync));
 
         Assert.Empty(db.ChangeTracker.Entries<DbOutboxMessage>());
         Assert.Equal(EntityState.Modified, db.Entry(missing).State);
+        Assert.Equal(originalBehavior, db.Database.AutoTransactionBehavior);
     }
 
     [Fact]
@@ -139,8 +153,10 @@ public sealed class EntityOutboxRegressionTests(PostgresFixture postgres) : ICla
         var db = scope.ServiceProvider.GetRequiredService<Billing>();
         await db.Database.EnsureCreatedAsync(Token);
         db.Add(new Report());
+        var originalBehavior = db.Database.AutoTransactionBehavior;
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => db.SaveChangesAsync(cancellation.Token));
         Assert.Empty(db.ChangeTracker.Entries<DbOutboxMessage>());
+        Assert.Equal(originalBehavior, db.Database.AutoTransactionBehavior);
         await db.SaveChangesAsync(Token);
         Assert.Equal(2, calls);
         Assert.Single(db.Set<DbOutboxMessage>().Local);
@@ -199,6 +215,7 @@ public sealed class EntityOutboxRegressionTests(PostgresFixture postgres) : ICla
     {
         protected override void OnModelCreating(ModelBuilder builder)
         {
+            builder.UseEventStore();
             builder.UseEntityOutbox();
             builder.Entity<Invoice>().HasIndex(i => i.Fingerprint).IsUnique();
             builder.Entity<Report>();

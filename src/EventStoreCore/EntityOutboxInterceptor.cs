@@ -10,6 +10,7 @@ namespace EventStoreCore;
 internal sealed class EntityOutboxInterceptor<TDbContext>(
     EntityOutboxRegistry<TDbContext> registry,
     EventTypeRegistry eventTypes,
+    SequenceCommitOrderInterceptor commitOrder,
     TimeProvider timeProvider) : SaveChangesInterceptor
     where TDbContext : DbContext
 {
@@ -67,6 +68,22 @@ internal sealed class EntityOutboxInterceptor<TDbContext>(
 
         // A later SavingChanges interceptor can throw before EF starts its failure handling.
         Complete(dbContext, discard: true);
+        try
+        {
+            CaptureEntries(dbContext);
+        }
+        catch
+        {
+            // SavingChanges runs outside EF's try/catch. ExistingDbContext may already
+            // have started commit ordering before the outbox factory ran.
+            Complete(dbContext, discard: true);
+            commitOrder.EndSave(dbContext);
+            throw;
+        }
+    }
+
+    private void CaptureEntries(DbContext dbContext)
+    {
         dbContext.ChangeTracker.DetectChanges();
         var entries = dbContext.ChangeTracker.Entries()
             .Where(entry =>
@@ -83,23 +100,7 @@ internal sealed class EntityOutboxInterceptor<TDbContext>(
         _pending.Add(dbContext, pending);
         // EF raises the context event even for concurrency failures that skip the interceptor callback.
         dbContext.SaveChangesFailed += OnSaveFailed;
-        try
-        {
-            CaptureEntries(dbContext, entries, pending);
-        }
-        catch
-        {
-            // SavingChanges itself runs outside EF's save try/catch.
-            Complete(dbContext, discard: true);
-            throw;
-        }
-    }
 
-    private void CaptureEntries(
-        DbContext dbContext,
-        EntityEntry[] entries,
-        List<EntityEntry<DbOutboxMessage>> pending)
-    {
         foreach (var entry in entries)
         {
             var registration = registry.Registrations[entry.Metadata.ClrType];

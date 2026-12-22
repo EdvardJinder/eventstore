@@ -120,7 +120,9 @@ Modules can call `AddEntityOutbox<AppDbContext>` separately for different entity
 
 Capture rules and JSON options are scoped to the context type. JSON settings accumulate in registration order, so configure shared settings in one place. Event names and aliases remain shared across the service collection. The default `IOutboxReader` registration still refers to the first registered context.
 
-If a factory throws or EF reports a failed or canceled save, capture detaches its own pending messages and leaves application changes and manually added messages tracked. Retrying `SaveChanges` or `SaveChangesAsync` on that context evaluates the rules again against the current changes. Keep factories free of external side effects because they can run again.
+If a factory throws or EF reports a failed or canceled save, capture detaches its own pending messages and leaves application changes and manually added messages tracked. EventStoreCore also restores the context's original `AutoTransactionBehavior` if it changed that setting for sequence ordering.
+
+Retrying `SaveChanges` or `SaveChangesAsync` on that context evaluates the rules again against the current changes. Keep factories free of external side effects because they can run again. If a later `SavingChanges` interceptor throws before EF starts reporting failures, outbox capture discards its pending messages at the start of the next save.
 
 Transport packages provide adapters over the same outbox subscription pipeline. For example:
 

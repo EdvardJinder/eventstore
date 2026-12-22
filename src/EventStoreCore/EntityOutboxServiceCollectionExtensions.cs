@@ -59,6 +59,7 @@ public static class EntityOutboxServiceCollectionExtensions
             options.AddInterceptors(new EntityOutboxInterceptor<TDbContext>(
                 sp.GetRequiredService<EntityOutboxRegistry<TDbContext>>(),
                 sp.GetRequiredService<EventTypeRegistry>(),
+                sp.GetRequiredService<SequenceCommitOrderInterceptor>(),
                 sp.GetRequiredService<TimeProvider>()));
             SequenceCommitOrder.Configure(sp, options);
         });
