@@ -24,6 +24,9 @@
 	<ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
 		<PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="10.0.1" />
 		<PackageReference Include="DistributedLock" Version="2.7.1" />
+		<!-- Keep DistributedLock's existing providers and propagate patched dependency versions to consumers. -->
+		<PackageReference Include="MySqlConnector" Version="2.6.2" />
+		<PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.16" />
 		<PackageReference Include="Microsoft.EntityFrameworkCore" Version="10.0.1" />
 		<PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="10.0.1" />
 	</ItemGroup>
