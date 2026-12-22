@@ -265,10 +265,18 @@ by both sources. The concrete envelope remains `IEvent<T>` for a stream event or
 metadata when needed. Database-generated sequence values are still zero before
 the save commits.
 
-Entity events remain in the outbox even when handled inline. If a handler
-changes another outbox-enabled entity, its events are captured and handled in a
-later breadth-first dispatch wave. The default limit is 1,000 source envelopes
-per save and can be changed with `handlers.MaxDispatchCount`.
+Entity capture continues past factories that return no events. If a handler
+changes a previously captured entity, its factories run again in a later
+dispatch wave. Unchanged events keep their IDs and are dispatched once. A
+changed payload triggers a new inline call, so handlers can observe intermediate
+values. Only the final events for entities still pending are written to the
+outbox. The default limit is 1,000 handled envelopes per save and can be
+changed with `handlers.MaxDispatchCount`.
+
+If dispatch fails or is canceled, generated messages are discarded. EF still
+tracks application changes, including changes made by handlers. Check those
+changes before retrying with the same context. A retry runs handlers again for
+the current changes.
 
 Keep inline work inside the tracked state of the same context. Handlers must not
 call `SaveChanges`, append another stream, execute direct SQL, publish messages,

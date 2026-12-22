@@ -55,9 +55,10 @@ infrastructure remains application-owned.
 Use `AddInlineEventHandlers<TDbContext>` for local domain reactions that must be
 atomic with the outer save. Handlers implement `IInlineEventHandler<TEvent>`,
 are resolved from the committing context's scope, and may handle stream events,
-entity-outbox events, or both. Entity events remain durably written to the
-outbox, including events captured from entities changed by an earlier handler
-in the same save.
+entity-outbox events, or both. When a handler changes a previously captured
+entity, capture rechecks its events. Handlers can see successive payloads,
+but only the final events are written to the outbox. Failed saves discard
+generated messages and leave application changes tracked for the caller.
 
 Inline handlers may only mutate tracked state in that context. Nested saves,
 stream appends, direct SQL, remote I/O, and separate contexts are outside the

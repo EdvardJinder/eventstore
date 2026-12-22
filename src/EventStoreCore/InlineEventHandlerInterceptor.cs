@@ -63,55 +63,53 @@ internal sealed class InlineEventHandlerInterceptor<TDbContext>(
             }
 
             dbContext.ChangeTracker.DetectChanges();
-            var initialStreamEventIds = dbContext.ChangeTracker.Entries<DbEvent>()
+            var streamEvents = dbContext.ChangeTracker.Entries<DbEvent>()
                 .Where(entry => entry.State == EntityState.Added)
-                .Select(entry => entry.Entity.EventId)
-                .ToHashSet();
-            var handled = new HashSet<InlineEventKey>();
+                .Select(entry => entry.Entity)
+                .OrderBy(item => item.StreamType, StringComparer.Ordinal)
+                .ThenBy(item => item.StreamId)
+                .ThenBy(item => item.Version)
+                .ToArray();
+            var initialStreamEventIds = streamEvents.Select(item => item.EventId).ToHashSet();
             var dispatchedCount = 0;
 
-            while (true)
+            async Task<bool> DispatchEnvelopeAsync(IEventEnvelope envelope, InlineEventSource source)
             {
-                ct.ThrowIfCancellationRequested();
-                EnsureNoStreamAppends(dbContext, initialStreamEventIds);
-
-                var wave = GetWave(dbContext, handled);
-                if (wave.Count == 0 && outboxCapture?.CaptureNext(dbContext) == true)
+                var handled = false;
+                foreach (var registration in configuration.Registrations)
                 {
-                    wave = GetWave(dbContext, handled);
-                }
-
-                if (wave.Count == 0)
-                {
-                    break;
-                }
-
-                foreach (var sourceEvent in wave)
-                {
-                    handled.Add(sourceEvent.Key);
-                    var registrations = configuration.Registrations
-                        .Where(registration =>
-                            registration.EventType == sourceEvent.Envelope.EventType &&
-                            (registration.Sources & sourceEvent.Source) != 0)
-                        .ToArray();
-                    if (registrations.Length == 0)
+                    if (registration.EventType != envelope.EventType || (registration.Sources & source) == 0)
                     {
                         continue;
                     }
 
-                    dispatchedCount++;
-                    if (dispatchedCount > configuration.MaxDispatchCount)
+                    if (!handled && ++dispatchedCount > configuration.MaxDispatchCount)
                     {
                         throw new InvalidOperationException(
                             $"Inline event dispatch exceeded the configured limit of {configuration.MaxDispatchCount} source envelopes.");
                     }
 
-                    foreach (var registration in registrations)
-                    {
-                        await registration.Handle(serviceProvider, sourceEvent.Envelope, ct);
-                        EnsureNoStreamAppends(dbContext, initialStreamEventIds);
-                    }
+                    handled = true;
+                    ct.ThrowIfCancellationRequested();
+                    await registration.Handle(serviceProvider, envelope, ct);
+                    EnsureNoStreamAppends(dbContext, initialStreamEventIds);
                 }
+
+                return handled;
+            }
+
+            foreach (var item in streamEvents)
+            {
+                ct.ThrowIfCancellationRequested();
+                await DispatchEnvelopeAsync(item.ToEvent(eventTypes, _serializer), InlineEventSource.Stream);
+            }
+
+            if (outboxCapture is not null)
+            {
+                await outboxCapture.CaptureInlineAsync(
+                    dbContext,
+                    envelope => DispatchEnvelopeAsync(envelope, InlineEventSource.EntityOutbox),
+                    ct);
             }
         }
         catch
@@ -125,32 +123,6 @@ internal sealed class InlineEventHandlerInterceptor<TDbContext>(
         {
             state.IsDispatching = false;
         }
-    }
-
-    private IReadOnlyList<SourceEvent> GetWave(
-        DbContext dbContext,
-        HashSet<InlineEventKey> handled)
-    {
-        var streamEvents = dbContext.ChangeTracker.Entries<DbEvent>()
-            .Where(entry => entry.State == EntityState.Added)
-            .Select(entry => entry.Entity)
-            .OrderBy(@event => @event.StreamType, StringComparer.Ordinal)
-            .ThenBy(@event => @event.StreamId)
-            .ThenBy(@event => @event.Version)
-            .Select(@event => new SourceEvent(
-                new InlineEventKey(InlineEventSource.Stream, @event.EventId),
-                InlineEventSource.Stream,
-                @event.ToEvent(eventTypes, _serializer)))
-            .Where(@event => !handled.Contains(@event.Key));
-
-        var outboxEvents = (outboxCapture?.GetEvents(dbContext) ?? [])
-            .Select(captured => new SourceEvent(
-                new InlineEventKey(InlineEventSource.EntityOutbox, captured.Message.EventId),
-                InlineEventSource.EntityOutbox,
-                new OutboxEvent(captured.Message, captured.EventType, captured.Data)))
-            .Where(@event => !handled.Contains(@event.Key));
-
-        return streamEvents.Concat(outboxEvents).ToArray();
     }
 
     private static void EnsureNoStreamAppends(
@@ -172,11 +144,4 @@ internal sealed class InlineEventHandlerInterceptor<TDbContext>(
     {
         internal bool IsDispatching { get; set; }
     }
-
-    private readonly record struct InlineEventKey(InlineEventSource Source, Guid Id);
-
-    private sealed record SourceEvent(
-        InlineEventKey Key,
-        InlineEventSource Source,
-        IEventEnvelope Envelope);
 }

@@ -5,6 +5,9 @@ namespace EventStoreCore.Abstractions;
 /// </summary>
 /// <typeparam name="TEvent">The event payload type.</typeparam>
 /// <remarks>
+/// Changes to a previously captured entity can produce a new payload and another
+/// handler call in the same save. Only the final events are written to the outbox.
+/// A retry reevaluates tracked changes and can run handlers again.
 /// Implementations may mutate tracked state owned by the same persistence context. They must not
 /// call <c>SaveChanges</c>, append streams, perform remote I/O, or execute other effects that cannot
 /// be rolled back with the outer save.

@@ -8,6 +8,80 @@ namespace EventStoreCore.Tests;
 public sealed class InlineEventHandlerTests
 {
     [Fact]
+    public async Task Silent_first_order_must_not_suppress_next_order()
+    {
+        await using var fixture = await InlineFixture.CreateAsync(handlers =>
+            handlers.Add<SecondOrderHandler, OrderAdded>());
+        await using var scope = fixture.Provider.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<InlineDbContext>();
+        var orderId = Guid.NewGuid();
+        db.Orders.Add(new Order { Id = Guid.NewGuid(), Status = "silent" });
+        db.Orders.Add(new Order { Id = orderId, Status = "new" });
+
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(2, await db.Orders.CountAsync(TestContext.Current.CancellationToken));
+        var events = await scope.ServiceProvider.GetRequiredService<IOutboxReader>()
+            .ReadAsync(0, ct: TestContext.Current.CancellationToken);
+        var added = Assert.IsAssignableFrom<IOutboxEvent<OrderAdded>>(Assert.Single(events));
+        Assert.Equal(orderId, added.Data.OrderId);
+        Assert.Single(scope.ServiceProvider.GetRequiredService<Recorder>().Entries);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Failed_handler_and_discarded_source_do_not_generate_a_phantom_event(bool useAsync)
+    {
+        await using var fixture = await InlineFixture.CreateAsync(handlers =>
+            handlers.Add<FailOnce, OrderAdded>());
+        await using var scope = fixture.Provider.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<InlineDbContext>();
+        var order = new Order { Id = Guid.NewGuid(), Status = "new" };
+        db.Orders.Add(order);
+
+        var error = useAsync
+            ? await Assert.ThrowsAsync<InvalidOperationException>(
+                () => db.SaveChangesAsync(TestContext.Current.CancellationToken))
+            : Assert.Throws<InvalidOperationException>(() => db.SaveChanges());
+
+        Assert.Equal("first call", error.Message);
+        Assert.Empty(db.ChangeTracker.Entries<DbOutboxMessage>());
+        Assert.Equal(EntityState.Added, db.Entry(order).State);
+        db.Orders.Remove(order);
+        db.Reactions.Add(new Reaction { Id = Guid.NewGuid(), Value = "unrelated" });
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+
+        Assert.Single(await db.Reactions.ToListAsync(TestContext.Current.CancellationToken));
+        Assert.Empty(await db.Orders.ToListAsync(TestContext.Current.CancellationToken));
+        Assert.Empty(await db.Set<DbOutboxMessage>().ToListAsync(TestContext.Current.CancellationToken));
+        Assert.Equal(1, scope.ServiceProvider.GetRequiredService<FailOnce>().Attempts);
+    }
+
+    [Theory]
+    [InlineData("updated")]
+    [InlineData("silent")]
+    public async Task Revisiting_a_source_preserves_or_withdraws_its_event(string finalStatus)
+    {
+        await using var fixture = await InlineFixture.CreateAsync(handlers =>
+        {
+            handlers.MaxDispatchCount = 1;
+            handlers.Add<ChangeOrderStatus, OrderAdded>();
+        });
+        await using var scope = fixture.Provider.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<InlineDbContext>();
+        var handler = scope.ServiceProvider.GetRequiredService<ChangeOrderStatus>();
+        handler.FinalStatus = finalStatus;
+        db.Orders.Add(new Order { Id = Guid.NewGuid(), Status = "new" });
+
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(finalStatus, await db.Orders.Select(o => o.Status).SingleAsync(TestContext.Current.CancellationToken));
+        var ids = await db.Set<DbOutboxMessage>().Select(m => m.EventId).ToListAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(finalStatus == "silent" ? [] : [handler.EventId], ids);
+    }
+
+    [Fact]
     public async Task Stream_handlers_share_the_committing_scope_and_honor_order_and_source_filters()
     {
         await using var fixture = await InlineFixture.CreateAsync(handlers =>
@@ -73,8 +147,10 @@ public sealed class InlineEventHandlerTests
             await db.Set<DbOutboxMessage>().CountAsync(TestContext.Current.CancellationToken));
     }
 
-    [Fact]
-    public async Task Entity_capture_observes_mutations_from_an_earlier_entity_handler()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Shipment_event_matches_the_saved_status_in_either_tracking_order(bool shipmentFirst)
     {
         await using var fixture = await InlineFixture.CreateAsync(handlers =>
         {
@@ -86,24 +162,29 @@ public sealed class InlineEventHandlerTests
         await using var scope = fixture.Provider.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<InlineDbContext>();
         var orderId = Guid.NewGuid();
-        var shipmentId = Guid.NewGuid();
-        db.Orders.Add(new Order { Id = orderId, Status = "new" });
-        db.Shipments.Add(new Shipment
+        var order = new Order { Id = orderId, Status = "new" };
+        var shipment = new Shipment { Id = Guid.NewGuid(), OrderId = orderId, Status = "pending" };
+        if (shipmentFirst)
         {
-            Id = shipmentId,
-            OrderId = orderId,
-            Status = "pending"
-        });
+            db.AddRange(shipment, order);
+        }
+        else
+        {
+            db.AddRange(order, shipment);
+        }
 
         await db.SaveChangesAsync(TestContext.Current.CancellationToken);
 
+        Assert.Equal("ready", await db.Shipments.Select(s => s.Status).SingleAsync(TestContext.Current.CancellationToken));
         var shipmentHandler = scope.ServiceProvider.GetRequiredService<PendingShipmentHandler>();
         Assert.Equal("ready", shipmentHandler.Status);
         var reader = scope.ServiceProvider.GetRequiredService<IOutboxReader>();
         var events = await reader.ReadAsync(0, ct: TestContext.Current.CancellationToken);
+        Assert.Equal(2, events.Count);
         var shipmentEvent = Assert.IsAssignableFrom<IOutboxEvent<ShipmentAdded>>(
             events.Single(@event => @event.EventType == typeof(ShipmentAdded)));
         Assert.Equal("ready", shipmentEvent.Data.Status);
+        Assert.Equal(shipmentHandler.EventId, shipmentEvent.Id);
     }
 
     [Fact]
@@ -323,9 +404,41 @@ public sealed class InlineEventHandlerTests
     {
         public string? Status { get; private set; }
 
+        public Guid EventId { get; private set; }
+
         public Task Handle(IEventEnvelope<ShipmentAdded> @event, CancellationToken ct)
         {
+            EventId = @event.Id;
             Status = @event.Data.Status;
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class FailOnce : IInlineEventHandler<OrderAdded>
+    {
+        public int Attempts { get; private set; }
+
+        public Task Handle(IEventEnvelope<OrderAdded> @event, CancellationToken ct)
+        {
+            if (++Attempts == 1)
+            {
+                throw new InvalidOperationException("first call");
+            }
+
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class ChangeOrderStatus(InlineDbContext context) : IInlineEventHandler<OrderAdded>
+    {
+        public string FinalStatus { get; set; } = string.Empty;
+
+        public Guid EventId { get; private set; }
+
+        public Task Handle(IEventEnvelope<OrderAdded> @event, CancellationToken ct)
+        {
+            EventId = @event.Id;
+            context.Orders.Local.Single(order => order.Id == @event.Data.OrderId).Status = FinalStatus;
             return Task.CompletedTask;
         }
     }
@@ -444,7 +557,9 @@ public sealed class InlineEventHandlerTests
             services.AddEntityOutbox<InlineDbContext>(outbox =>
             {
                 outbox.For<Order>().On(change =>
-                    change.Added(entity => new OrderAdded(entity.Entity.Id)));
+                    change.Added(entity => entity.Entity.Status == "silent"
+                        ? null
+                        : new OrderAdded(entity.Entity.Id)));
                 outbox.For<Shipment>().On(change =>
                     change.Added(entity => new ShipmentAdded(
                         entity.Entity.Id,

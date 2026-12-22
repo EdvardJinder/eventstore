@@ -12,39 +12,73 @@ internal sealed class EntityOutboxCapture<TDbContext>(
     TimeProvider timeProvider)
     where TDbContext : DbContext
 {
-    private readonly ConditionalWeakTable<DbContext, CaptureState> _states = new();
+    private readonly ConditionalWeakTable<DbContext, List<EntityEntry<DbOutboxMessage>>> _pending = new();
 
-    internal void BeginSave(DbContext dbContext)
-    {
-        // A later SavingChanges interceptor can throw before EF starts its failure handling.
-        Complete(dbContext, discard: true);
-        _states.Add(dbContext, new CaptureState());
-        // EF raises this event even for concurrency failures that skip the interceptor callback.
-        dbContext.SaveChangesFailed += OnSaveFailed;
-    }
+    // A later SavingChanges interceptor can throw before EF starts its failure handling.
+    internal void BeginSave(DbContext dbContext) => Complete(dbContext, discard: true);
 
     internal void Capture(DbContext dbContext)
     {
-        while (CaptureNext(dbContext))
+        Track(dbContext, GetChanges(dbContext).SelectMany(CreateEvents));
+    }
+
+    internal async Task CaptureInlineAsync(
+        DbContext dbContext,
+        Func<IOutboxEvent, Task<bool>> dispatch,
+        CancellationToken ct)
+    {
+        var sources = new Dictionary<object, CapturedSource>(ReferenceEqualityComparer.Instance);
+        while (true)
         {
+            ct.ThrowIfCancellationRequested();
+            var entries = GetChanges(dbContext);
+            var ranHandlers = false;
+            foreach (var entry in entries)
+            {
+                ct.ThrowIfCancellationRequested();
+                // An earlier handler in this wave may have changed or removed this source.
+                if (!IsChange(entry) ||
+                    (sources.TryGetValue(entry.Entity, out var previous) && previous.Matches(entry)))
+                {
+                    continue;
+                }
+
+                var current = new CapturedSource(entry);
+                sources[entry.Entity] = current;
+                foreach (var captured in CreateEvents(entry))
+                {
+                    // Preserve IDs and avoid re-dispatching unchanged events from a multi-event factory.
+                    var existing = previous?.TakeEquivalent(captured);
+                    current.Events.Add(existing ?? captured);
+                    if (existing is null)
+                    {
+                        ranHandlers |= await dispatch(new OutboxEvent(captured.Message, captured.EventType, captured.Data));
+                    }
+                }
+            }
+
+            if (!ranHandlers)
+            {
+                // Only the last version of each still-pending source belongs in the durable outbox.
+                Track(dbContext, entries.SelectMany(entry => sources[entry.Entity].Events));
+                return;
+            }
         }
     }
 
-    internal bool CaptureNext(DbContext dbContext)
+    private EntityEntry[] GetChanges(DbContext dbContext)
     {
         dbContext.ChangeTracker.DetectChanges();
+        return dbContext.ChangeTracker.Entries()
+            .Where(entry => IsChange(entry) && registry.Registrations.ContainsKey(entry.Metadata.ClrType))
+            .ToArray();
+    }
 
-        var state = _states.GetOrCreateValue(dbContext);
-        var entry = dbContext.ChangeTracker.Entries()
-            .FirstOrDefault(entry =>
-                (entry.State is EntityState.Added or EntityState.Modified or EntityState.Deleted) &&
-                registry.Registrations.ContainsKey(entry.Metadata.ClrType) &&
-                !state.Entities.Contains(entry.Entity));
-        if (entry is null)
-        {
-            return false;
-        }
+    private static bool IsChange(EntityEntry entry) =>
+        entry.State is EntityState.Added or EntityState.Modified or EntityState.Deleted;
 
+    private IEnumerable<CapturedOutboxEvent> CreateEvents(EntityEntry entry)
+    {
         var registration = registry.Registrations[entry.Metadata.ClrType];
         var changeKind = ToChangeKind(entry.State);
         var events = registration.CreateEvents(entry, changeKind);
@@ -74,25 +108,34 @@ internal sealed class EntityOutboxCapture<TDbContext>(
                 ChangeKind = changeKind
             };
 
-            var pending = dbContext.Entry(message);
-            state.Pending.Add(pending);
-            pending.State = EntityState.Added;
-            state.Events.Add(new CapturedOutboxEvent(message, eventType, @event));
+            yield return new CapturedOutboxEvent(message, eventType, @event);
         }
-
-        state.Entities.Add(entry.Entity);
-        return true;
     }
 
-    internal IReadOnlyList<CapturedOutboxEvent> GetEvents(DbContext dbContext) =>
-        _states.TryGetValue(dbContext, out var state) ? state.Events : [];
+    private void Track(DbContext dbContext, IEnumerable<CapturedOutboxEvent> events)
+    {
+        var pending = new List<EntityEntry<DbOutboxMessage>>();
+        foreach (var captured in events)
+        {
+            if (pending.Count == 0)
+            {
+                _pending.Add(dbContext, pending);
+                // EF raises the context event even when concurrency errors skip the interceptor callback.
+                dbContext.SaveChangesFailed += OnSaveFailed;
+            }
+
+            var message = dbContext.Entry(captured.Message);
+            pending.Add(message);
+            message.State = EntityState.Added;
+        }
+    }
 
     private void OnSaveFailed(object? sender, SaveChangesFailedEventArgs args)
         => Complete(sender as DbContext, discard: true);
 
     internal void Complete(DbContext? dbContext, bool discard)
     {
-        if (dbContext is null || !_states.Remove(dbContext, out var state))
+        if (dbContext is null || !_pending.Remove(dbContext, out var pending))
         {
             return;
         }
@@ -100,7 +143,7 @@ internal sealed class EntityOutboxCapture<TDbContext>(
         dbContext.SaveChangesFailed -= OnSaveFailed;
         if (discard)
         {
-            foreach (var message in state.Pending)
+            foreach (var message in pending)
             {
                 if (message.State == EntityState.Added)
                 {
@@ -131,14 +174,45 @@ internal sealed class EntityOutboxCapture<TDbContext>(
         _ => throw new ArgumentOutOfRangeException(nameof(state), state, null)
     };
 
-    private sealed class CaptureState
+    private sealed class CapturedSource
     {
-        internal List<EntityEntry<DbOutboxMessage>> Pending { get; } = [];
+        private readonly EntityState _state;
+        private readonly PropertyValues _values;
 
-        internal HashSet<object> Entities { get; } = new(ReferenceEqualityComparer.Instance);
+        internal CapturedSource(EntityEntry entry)
+        {
+            _state = entry.State;
+            _values = entry.CurrentValues.Clone();
+            foreach (var property in _values.Properties)
+            {
+                _values[property] = property.GetValueComparer().Snapshot(_values[property]);
+            }
+        }
 
         internal List<CapturedOutboxEvent> Events { get; } = [];
-    }
-}
 
-internal sealed record CapturedOutboxEvent(DbOutboxMessage Message, Type EventType, object Data);
+        internal bool Matches(EntityEntry entry) =>
+            entry.State == _state && _values.Properties.All(property =>
+                property.GetValueComparer().Equals(_values[property], entry.CurrentValues[property]));
+
+        internal CapturedOutboxEvent? TakeEquivalent(CapturedOutboxEvent candidate)
+        {
+            var index = Events.FindIndex(item =>
+                item.EventType == candidate.EventType &&
+                item.Message.TenantId == candidate.Message.TenantId &&
+                item.Message.ChangeKind == candidate.Message.ChangeKind &&
+                item.Message.SourceEntityKey == candidate.Message.SourceEntityKey &&
+                item.Message.Data == candidate.Message.Data);
+            if (index < 0)
+            {
+                return null;
+            }
+
+            var match = Events[index];
+            Events.RemoveAt(index);
+            return match;
+        }
+    }
+
+    private sealed record CapturedOutboxEvent(DbOutboxMessage Message, Type EventType, object Data);
+}
