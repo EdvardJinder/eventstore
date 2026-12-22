@@ -764,8 +764,8 @@ serialized payload, and metadata.
 Partial overlap, a changed order or payload, a different stream, or reuse of one
 ID in a mixed identified/unidentified batch throws
 `EventStoreIdempotencyConflictException`. An exact retry returns the original
-result before checking the stream's now-current version, so it remains safe
-after later appends.
+result with `WasAlreadyCommitted = true`, even if the first writer commits
+while the retry is reading the stream or later appends have advanced its version.
 
 The stream update, events, inline projections, and snapshots commit in the same
 EF Core transaction. PostgreSQL, SQL Server, and SQLite use the existing unique

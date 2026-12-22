@@ -66,12 +66,16 @@ var result = await eventStore.AppendAsync(
     cancellationToken);
 ```
 
-The first successful attempt enforces `ExpectedVersion`. An exact retry
-recovers the original version range and event identities without loading the
-stream, even if later events exist. An event ID reused by a non-identical
-request throws `EventStoreIdempotencyConflictException`; a different writer
-that races for the same stream version still throws
-`EventStoreConcurrencyException`.
+The first successful attempt enforces `ExpectedVersion`. If the event IDs
+are already present, an exact retry recovers the original version range and
+event identities without loading the stream. If another writer commits the
+same IDs between the ID lookup and the stream read, the store verifies the
+whole batch before checking the stream version. Both paths return the
+original result with `WasAlreadyCommitted = true`.
+
+Reusing an event ID for a different request throws
+`EventStoreIdempotencyConflictException`. A different writer racing for the
+same stream version with new IDs still gets `EventStoreConcurrencyException`.
 
 Retry equality covers stream identity, expected version, event order, configured
 serialized payload, logical event type, schema version, metadata, and event IDs.
