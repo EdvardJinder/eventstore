@@ -1,3 +1,4 @@
+using EventStoreCore.Abstractions;
 using EventStoreCore.Postgres;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -39,13 +40,20 @@ public sealed class EntityOutboxRegressionTests(PostgresFixture postgres) : ICla
     }
 
     [Theory]
-    [InlineData(true, "duplicate")]
-    [InlineData(false, "duplicate")]
-    [InlineData(true, "review")]
-    [InlineData(false, "review")]
-    public async Task Unique_violation_only_discards_generated_messages(bool useAsync, string retryState)
+    [InlineData(true, "duplicate", false)]
+    [InlineData(false, "duplicate", false)]
+    [InlineData(true, "review", false)]
+    [InlineData(false, "review", false)]
+    [InlineData(true, "duplicate", true)]
+    [InlineData(false, "review", true)]
+    public async Task Unique_violation_only_discards_generated_messages(bool useAsync, string retryState, bool inline)
     {
         var services = Services();
+        if (inline)
+        {
+            services.AddInlineEventHandlers<Billing>(handlers => handlers.Add<InvoiceHandler, Processed>());
+        }
+
         services.AddEntityOutbox<Billing>(Invoices);
         await using var provider = services.BuildServiceProvider();
         await using var scope = provider.CreateAsyncScope();
@@ -79,6 +87,39 @@ public sealed class EntityOutboxRegressionTests(PostgresFixture postgres) : ICla
         await Save(db, useAsync);
         var types = await messages.OrderBy(m => m.TypeName).Select(m => m.TypeName).ToListAsync(Token);
         Assert.Equal(retryState == "review" ? ["invoice_processed_v1", "manual"] : ["manual"], types);
+        if (inline)
+        {
+            Assert.Equal(retryState == "review" ? 2 : 1, scope.ServiceProvider.GetRequiredService<InvoiceHandler>().Calls);
+        }
+    }
+
+    [Fact]
+    public async Task Canceled_inline_handler_restores_transaction_behavior_and_allows_retry()
+    {
+        var services = Services();
+        services.AddEntityOutbox<Billing>(Invoices);
+        services.AddInlineEventHandlers<Billing>(handlers => handlers.Add<InvoiceHandler, Processed>());
+        await using var provider = services.BuildServiceProvider();
+        await using var scope = provider.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<Billing>();
+        await db.Database.EnsureCreatedAsync(Token);
+        var invoice = new Invoice();
+        db.Add(invoice);
+        await db.SaveChangesAsync(Token);
+
+        var handler = scope.ServiceProvider.GetRequiredService<InvoiceHandler>();
+        var originalBehavior = db.Database.AutoTransactionBehavior;
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        handler.Cancel = cancellation.Cancel;
+        invoice.State = "review";
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => db.SaveChangesAsync(cancellation.Token));
+        Assert.Equal(originalBehavior, db.Database.AutoTransactionBehavior);
+        Assert.Empty(db.ChangeTracker.Entries<DbOutboxMessage>());
+
+        handler.Cancel = null;
+        await db.SaveChangesAsync(Token);
+        Assert.Equal(2, handler.Calls);
+        Assert.Single(db.Set<DbOutboxMessage>().Local);
     }
 
     [Theory]
@@ -238,4 +279,18 @@ public sealed class EntityOutboxRegressionTests(PostgresFixture postgres) : ICla
 
     private sealed record Processed(Guid Id);
     private sealed record Generated(Guid Id);
+
+    private sealed class InvoiceHandler : IInlineEventHandler<Processed>
+    {
+        public int Calls { get; private set; }
+        public Action? Cancel { get; set; }
+
+        public Task Handle(IEventEnvelope<Processed> @event, CancellationToken ct)
+        {
+            Calls++;
+            Cancel?.Invoke();
+            ct.ThrowIfCancellationRequested();
+            return Task.CompletedTask;
+        }
+    }
 }

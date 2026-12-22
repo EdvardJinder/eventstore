@@ -24,6 +24,7 @@ infrastructure remains application-owned.
 ## Highlights
 
 - Inline and eventual projections
+- Transactional inline event handlers for stream and EF entity events
 - Subscription daemons with checkpointing
 - Stable global event-log paging across streams
 - Atomic domain-event capture from ordinary EF entities
@@ -42,10 +43,26 @@ infrastructure remains application-owned.
   compact `AppendResult`; conflicting reuse throws
   `EventStoreIdempotencyConflictException`.
 - Inline projections participate in the append transaction.
+- Inline event handlers can add tracked state to the originating `SaveChanges`;
+  failures abort that save.
 - Subscriptions and eventual projections are at-least-once and consumers must be
   idempotent.
 - Provider-specific storage types and migration considerations are documented by
   the PostgreSQL, SQL Server, and SQLite packages.
+
+## Inline event handlers
+
+Use `AddInlineEventHandlers<TDbContext>` for local domain reactions that must be
+atomic with the outer save. Handlers implement `IInlineEventHandler<TEvent>`,
+are resolved from the committing context's scope, and may handle stream events,
+entity-outbox events, or both. When a handler changes a previously captured
+entity, capture rechecks its events. Handlers can see successive payloads,
+but only the final events are written to the outbox. Failed saves discard
+generated messages and leave application changes tracked for the caller.
+
+Inline handlers may only mutate tracked state in that context. Nested saves,
+stream appends, direct SQL, remote I/O, and separate contexts are outside the
+contract. Use stream or outbox subscriptions for durable post-commit work.
 
 ## Idempotent writes
 

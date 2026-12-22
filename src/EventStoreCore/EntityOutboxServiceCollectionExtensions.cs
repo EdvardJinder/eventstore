@@ -47,6 +47,7 @@ public static class EntityOutboxServiceCollectionExtensions
         }
 
         services.AddSingleton(registry);
+        services.TryAddSingleton<EntityOutboxCapture<TDbContext>>();
         services.TryAddSingleton(TimeProvider.System);
         services.TryAddSingleton(sp => new EventTypeRegistry(
             sp.GetServices<EventTypeRegistration>(),
@@ -57,10 +58,9 @@ public static class EntityOutboxServiceCollectionExtensions
         services.AddDbContext<TDbContext>((sp, options) =>
         {
             options.AddInterceptors(new EntityOutboxInterceptor<TDbContext>(
-                sp.GetRequiredService<EntityOutboxRegistry<TDbContext>>(),
-                sp.GetRequiredService<EventTypeRegistry>(),
+                sp.GetRequiredService<EntityOutboxCapture<TDbContext>>(),
                 sp.GetRequiredService<SequenceCommitOrderInterceptor>(),
-                sp.GetRequiredService<TimeProvider>()));
+                sp.GetService<InlineEventHandlerConfiguration<TDbContext>>() is not null));
             SequenceCommitOrder.Configure(sp, options);
         });
 
