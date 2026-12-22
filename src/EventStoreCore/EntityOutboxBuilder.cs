@@ -10,11 +10,19 @@ internal sealed class EntityOutboxBuilder<TDbContext> : IEntityOutboxBuilder
     where TDbContext : DbContext
 {
     private readonly IServiceCollection _services;
+    private readonly HashSet<Type> _configuredHere = [];
     private readonly Dictionary<Type, IEntityOutboxRegistration> _registrations = [];
 
-    internal EntityOutboxBuilder(IServiceCollection services)
+    internal EntityOutboxBuilder(
+        IServiceCollection services,
+        EntityOutboxRegistry<TDbContext>? previous)
     {
         _services = services;
+        if (previous is not null)
+        {
+            _registrations = new(previous.Registrations);
+            SerializerOptions = new(previous.SerializerOptions);
+        }
     }
 
     public JsonSerializerOptions SerializerOptions { get; } = new();
@@ -24,11 +32,19 @@ internal sealed class EntityOutboxBuilder<TDbContext> : IEntityOutboxBuilder
     {
         if (_registrations.TryGetValue(typeof(TEntity), out var existing))
         {
+            if (!_configuredHere.Contains(typeof(TEntity)))
+            {
+                throw new InvalidOperationException(
+                    $"Entity '{typeof(TEntity)}' is already configured for outbox context '{typeof(TDbContext)}'. " +
+                    "Configure all rules for this entity in the same AddEntityOutbox call.");
+            }
+
             return (EntityOutboxEntityBuilder<TEntity>)existing;
         }
 
         var registration = new EntityOutboxEntityBuilder<TEntity>();
         _registrations.Add(typeof(TEntity), registration);
+        _configuredHere.Add(typeof(TEntity));
         return registration;
     }
 
