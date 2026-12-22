@@ -147,15 +147,21 @@ internal sealed class SequenceCommitOrderInterceptor :
         state.AcquiredDbTransaction = null;
         state.AcquiredAmbientTransaction = null;
         dbContext.Database.AutoTransactionBehavior = AutoTransactionBehavior.Always;
+        // EF skips the interceptor failure callback for concurrency exceptions.
+        dbContext.SaveChangesFailed += OnSaveFailed;
     }
 
-    private void EndSave(DbContext? dbContext)
+    private void OnSaveFailed(object? sender, SaveChangesFailedEventArgs args)
+        => EndSave(sender as DbContext);
+
+    internal void EndSave(DbContext? dbContext)
     {
         if (dbContext is null || !_states.TryGetValue(dbContext, out var state) || !state.IsSaving)
         {
             return;
         }
 
+        dbContext.SaveChangesFailed -= OnSaveFailed;
         dbContext.Database.AutoTransactionBehavior = state.OriginalAutoTransactionBehavior;
         state.IsSaving = false;
         state.AcquiredDbTransaction = null;

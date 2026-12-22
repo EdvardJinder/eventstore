@@ -10,10 +10,11 @@ namespace EventStoreCore;
 internal sealed class EntityOutboxInterceptor<TDbContext>(
     EntityOutboxRegistry<TDbContext> registry,
     EventTypeRegistry eventTypes,
+    SequenceCommitOrderInterceptor commitOrder,
     TimeProvider timeProvider) : SaveChangesInterceptor
     where TDbContext : DbContext
 {
-    private static readonly ConditionalWeakTable<DbContext, HashSet<object>> CapturedEntities = new();
+    private readonly ConditionalWeakTable<DbContext, List<EntityEntry<DbOutboxMessage>>> _pending = new();
 
     public override InterceptionResult<int> SavingChanges(
         DbContextEventData eventData,
@@ -34,7 +35,7 @@ internal sealed class EntityOutboxInterceptor<TDbContext>(
 
     public override int SavedChanges(SaveChangesCompletedEventData eventData, int result)
     {
-        Clear(eventData.Context);
+        Complete(eventData.Context, discard: false);
         return result;
     }
 
@@ -43,8 +44,19 @@ internal sealed class EntityOutboxInterceptor<TDbContext>(
         int result,
         CancellationToken cancellationToken = default)
     {
-        Clear(eventData.Context);
+        Complete(eventData.Context, discard: false);
         return ValueTask.FromResult(result);
+    }
+
+    public override void SaveChangesCanceled(DbContextEventData eventData)
+        => Complete(eventData.Context, discard: true);
+
+    public override Task SaveChangesCanceledAsync(
+        DbContextEventData eventData,
+        CancellationToken cancellationToken = default)
+    {
+        Complete(eventData.Context, discard: true);
+        return Task.CompletedTask;
     }
 
     private void Capture(DbContext? dbContext)
@@ -54,17 +66,40 @@ internal sealed class EntityOutboxInterceptor<TDbContext>(
             return;
         }
 
-        dbContext.ChangeTracker.DetectChanges();
+        // A later SavingChanges interceptor can throw before EF starts its failure handling.
+        Complete(dbContext, discard: true);
+        try
+        {
+            CaptureEntries(dbContext);
+        }
+        catch
+        {
+            // SavingChanges runs outside EF's try/catch. ExistingDbContext may already
+            // have started commit ordering before the outbox factory ran.
+            Complete(dbContext, discard: true);
+            commitOrder.EndSave(dbContext);
+            throw;
+        }
+    }
 
-        var alreadyCaptured = CapturedEntities.GetValue(
-            dbContext,
-            _ => new HashSet<object>(ReferenceEqualityComparer.Instance));
+    private void CaptureEntries(DbContext dbContext)
+    {
+        dbContext.ChangeTracker.DetectChanges();
         var entries = dbContext.ChangeTracker.Entries()
             .Where(entry =>
                 entry.State is EntityState.Added or EntityState.Modified or EntityState.Deleted &&
-                registry.Registrations.ContainsKey(entry.Metadata.ClrType) &&
-                !alreadyCaptured.Contains(entry.Entity))
+                registry.Registrations.ContainsKey(entry.Metadata.ClrType))
             .ToArray();
+
+        if (entries.Length == 0)
+        {
+            return;
+        }
+
+        var pending = new List<EntityEntry<DbOutboxMessage>>();
+        _pending.Add(dbContext, pending);
+        // EF raises the context event even for concurrency failures that skip the interceptor callback.
+        dbContext.SaveChangesFailed += OnSaveFailed;
 
         foreach (var entry in entries)
         {
@@ -81,7 +116,7 @@ internal sealed class EntityOutboxInterceptor<TDbContext>(
                         $"Entity outbox event type '{eventType}' must be a reference type.");
                 }
 
-                dbContext.Set<DbOutboxMessage>().Add(new DbOutboxMessage
+                var message = dbContext.Entry(new DbOutboxMessage
                 {
                     EventId = Guid.NewGuid(),
                     TenantId = registration.GetTenantId(entry.Entity),
@@ -96,9 +131,9 @@ internal sealed class EntityOutboxInterceptor<TDbContext>(
                     SourceEntityKey = SerializeKey(entry, registry.SerializerOptions),
                     ChangeKind = changeKind
                 });
+                pending.Add(message);
+                message.State = EntityState.Added;
             }
-
-            alreadyCaptured.Add(entry.Entity);
         }
     }
 
@@ -123,11 +158,26 @@ internal sealed class EntityOutboxInterceptor<TDbContext>(
         _ => throw new ArgumentOutOfRangeException(nameof(state), state, null)
     };
 
-    private static void Clear(DbContext? dbContext)
+    private void OnSaveFailed(object? sender, SaveChangesFailedEventArgs args)
+        => Complete(sender as DbContext, discard: true);
+
+    private void Complete(DbContext? dbContext, bool discard)
     {
-        if (dbContext is not null)
+        if (dbContext is null || !_pending.Remove(dbContext, out var pending))
         {
-            CapturedEntities.Remove(dbContext);
+            return;
+        }
+
+        dbContext.SaveChangesFailed -= OnSaveFailed;
+        if (discard)
+        {
+            foreach (var message in pending)
+            {
+                if (message.State == EntityState.Added)
+                {
+                    message.State = EntityState.Detached;
+                }
+            }
         }
     }
 }
