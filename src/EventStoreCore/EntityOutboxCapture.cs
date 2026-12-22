@@ -14,6 +14,15 @@ internal sealed class EntityOutboxCapture<TDbContext>(
 {
     private readonly ConditionalWeakTable<DbContext, CaptureState> _states = new();
 
+    internal void BeginSave(DbContext dbContext)
+    {
+        // A later SavingChanges interceptor can throw before EF starts its failure handling.
+        Complete(dbContext, discard: true);
+        _states.Add(dbContext, new CaptureState());
+        // EF raises this event even for concurrency failures that skip the interceptor callback.
+        dbContext.SaveChangesFailed += OnSaveFailed;
+    }
+
     internal void Capture(DbContext dbContext)
     {
         while (CaptureNext(dbContext))
@@ -25,7 +34,7 @@ internal sealed class EntityOutboxCapture<TDbContext>(
     {
         dbContext.ChangeTracker.DetectChanges();
 
-        var state = _states.GetValue(dbContext, _ => new CaptureState());
+        var state = _states.GetOrCreateValue(dbContext);
         var entry = dbContext.ChangeTracker.Entries()
             .FirstOrDefault(entry =>
                 (entry.State is EntityState.Added or EntityState.Modified or EntityState.Deleted) &&
@@ -65,7 +74,9 @@ internal sealed class EntityOutboxCapture<TDbContext>(
                 ChangeKind = changeKind
             };
 
-            dbContext.Set<DbOutboxMessage>().Add(message);
+            var pending = dbContext.Entry(message);
+            state.Pending.Add(pending);
+            pending.State = EntityState.Added;
             state.Events.Add(new CapturedOutboxEvent(message, eventType, @event));
         }
 
@@ -76,7 +87,28 @@ internal sealed class EntityOutboxCapture<TDbContext>(
     internal IReadOnlyList<CapturedOutboxEvent> GetEvents(DbContext dbContext) =>
         _states.TryGetValue(dbContext, out var state) ? state.Events : [];
 
-    internal void Clear(DbContext dbContext) => _states.Remove(dbContext);
+    private void OnSaveFailed(object? sender, SaveChangesFailedEventArgs args)
+        => Complete(sender as DbContext, discard: true);
+
+    internal void Complete(DbContext? dbContext, bool discard)
+    {
+        if (dbContext is null || !_states.Remove(dbContext, out var state))
+        {
+            return;
+        }
+
+        dbContext.SaveChangesFailed -= OnSaveFailed;
+        if (discard)
+        {
+            foreach (var message in state.Pending)
+            {
+                if (message.State == EntityState.Added)
+                {
+                    message.State = EntityState.Detached;
+                }
+            }
+        }
+    }
 
     private static string SerializeKey(EntityEntry entry, JsonSerializerOptions serializerOptions)
     {
@@ -101,6 +133,8 @@ internal sealed class EntityOutboxCapture<TDbContext>(
 
     private sealed class CaptureState
     {
+        internal List<EntityEntry<DbOutboxMessage>> Pending { get; } = [];
+
         internal HashSet<object> Entities { get; } = new(ReferenceEqualityComparer.Instance);
 
         internal List<CapturedOutboxEvent> Events { get; } = [];

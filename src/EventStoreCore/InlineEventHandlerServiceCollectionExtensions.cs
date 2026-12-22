@@ -43,6 +43,7 @@ public static class InlineEventHandlerServiceCollectionExtensions
                 serviceProvider,
                 serviceProvider.GetRequiredService<InlineEventHandlerConfiguration<TDbContext>>(),
                 serviceProvider.GetService<EntityOutboxCapture<TDbContext>>(),
+                serviceProvider.GetService<SequenceCommitOrderInterceptor>(),
                 serviceProvider.GetService<EventTypeRegistry>(),
                 serviceProvider.GetService<IEventStoreSerializer>()));
         });

@@ -16,6 +16,11 @@ public static class EntityOutboxServiceCollectionExtensions
     /// Adds entity change capture, provider-specific commit ordering for generated outbox sequences,
     /// and an <see cref="IOutboxReader" /> for an existing EF context.
     /// </summary>
+    /// <remarks>
+    /// Calls for different entities compose per context. Configure all rules for an entity in
+    /// one call. Serializer settings are cumulative in registration order for that context.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">Another call already configured the same entity for this context.</exception>
     /// <typeparam name="TDbContext">The context containing the application entities and outbox tables.</typeparam>
     /// <param name="services">The service collection.</param>
     /// <param name="configure">The entity capture configuration.</param>
@@ -28,9 +33,18 @@ public static class EntityOutboxServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(configure);
 
-        var builder = new EntityOutboxBuilder<TDbContext>(services);
+        var previous = services.SingleOrDefault(descriptor =>
+            descriptor.ServiceType == typeof(EntityOutboxRegistry<TDbContext>));
+        var builder = new EntityOutboxBuilder<TDbContext>(
+            services, previous?.ImplementationInstance as EntityOutboxRegistry<TDbContext>);
         configure(builder);
         var registry = builder.Build();
+
+        if (previous is not null)
+        {
+            services.Replace(ServiceDescriptor.Singleton(registry));
+            return services;
+        }
 
         services.AddSingleton(registry);
         services.TryAddSingleton<EntityOutboxCapture<TDbContext>>();
@@ -45,6 +59,7 @@ public static class EntityOutboxServiceCollectionExtensions
         {
             options.AddInterceptors(new EntityOutboxInterceptor<TDbContext>(
                 sp.GetRequiredService<EntityOutboxCapture<TDbContext>>(),
+                sp.GetRequiredService<SequenceCommitOrderInterceptor>(),
                 sp.GetService<InlineEventHandlerConfiguration<TDbContext>>() is not null));
             SequenceCommitOrder.Configure(sp, options);
         });

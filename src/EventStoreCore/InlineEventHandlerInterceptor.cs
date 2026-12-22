@@ -9,6 +9,7 @@ internal sealed class InlineEventHandlerInterceptor<TDbContext>(
     IServiceProvider serviceProvider,
     InlineEventHandlerConfiguration<TDbContext> configuration,
     EntityOutboxCapture<TDbContext>? outboxCapture,
+    SequenceCommitOrderInterceptor? commitOrder,
     EventTypeRegistry? eventTypes,
     IEventStoreSerializer? serializer) : SaveChangesInterceptor
     where TDbContext : DbContext
@@ -50,24 +51,25 @@ internal sealed class InlineEventHandlerInterceptor<TDbContext>(
                 "Inline event handlers cannot call SaveChanges. Mutate tracked state and let the outer save commit it.");
         }
 
-        var scopedContext = serviceProvider.GetService(typeof(TDbContext));
-        if (!ReferenceEquals(scopedContext, dbContext))
-        {
-            throw new InvalidOperationException(
-                $"Inline event handlers for '{typeof(TDbContext).FullName}' must be resolved from the same DI scope as the committing DbContext.");
-        }
-
-        dbContext.ChangeTracker.DetectChanges();
-        var initialStreamEventIds = dbContext.ChangeTracker.Entries<DbEvent>()
-            .Where(entry => entry.State == EntityState.Added)
-            .Select(entry => entry.Entity.EventId)
-            .ToHashSet();
-        var handled = new HashSet<InlineEventKey>();
-        var dispatchedCount = 0;
-
         state.IsDispatching = true;
         try
         {
+            outboxCapture?.BeginSave(dbContext);
+            var scopedContext = serviceProvider.GetService(typeof(TDbContext));
+            if (!ReferenceEquals(scopedContext, dbContext))
+            {
+                throw new InvalidOperationException(
+                    $"Inline event handlers for '{typeof(TDbContext).FullName}' must be resolved from the same DI scope as the committing DbContext.");
+            }
+
+            dbContext.ChangeTracker.DetectChanges();
+            var initialStreamEventIds = dbContext.ChangeTracker.Entries<DbEvent>()
+                .Where(entry => entry.State == EntityState.Added)
+                .Select(entry => entry.Entity.EventId)
+                .ToHashSet();
+            var handled = new HashSet<InlineEventKey>();
+            var dispatchedCount = 0;
+
             while (true)
             {
                 ct.ThrowIfCancellationRequested();
@@ -111,6 +113,13 @@ internal sealed class InlineEventHandlerInterceptor<TDbContext>(
                     }
                 }
             }
+        }
+        catch
+        {
+            // A handler or factory may fail before EF starts reporting save failures.
+            outboxCapture?.Complete(dbContext, discard: true);
+            commitOrder?.EndSave(dbContext);
+            throw;
         }
         finally
         {

@@ -1,12 +1,9 @@
 using EventStoreCore;
 using EventStoreCore.Abstractions;
 using EventStoreCore.Postgres;
-
-
 using Medallion.Threading.Postgres;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-using static EventStoreCore.Tests.EventStoreFixture;
 
 namespace EventStoreCore.Tests;
 
@@ -65,7 +62,8 @@ public class ProjectionManagerTests(PostgresFixture fixture) : IClassFixture<Pos
     #endregion
 
     private ServiceProvider BuildServiceProvider(
-        CheckpointScope checkpointScope = CheckpointScope.Global)
+        CheckpointScope checkpointScope = CheckpointScope.Global,
+        bool registerProjection = true)
     {
         var services = new ServiceCollection();
         services.AddDbContext<TestDbContext>(options =>
@@ -74,10 +72,15 @@ public class ProjectionManagerTests(PostgresFixture fixture) : IClassFixture<Pos
         services.AddEventStore(c =>
         {
             c.ExistingDbContext<TestDbContext>();
-            c.AddProjection<TestDbContext, TestProjection, TestSnapshot>(ProjectionMode.Eventual, p =>
+            // All tests share one database. Keep the EF model identical even without a projection.
+            if (registerProjection)
             {
-                p.Handles<TestEvent>();
-            });
+                c.AddProjection<TestDbContext, TestProjection, TestSnapshot>(ProjectionMode.Eventual, p =>
+                {
+                    p.Handles<TestEvent>();
+                });
+            }
+
             c.AddProjectionDaemon<TestDbContext>(
                 _ => new PostgresDistributedSynchronizationProvider(fixture.ConnectionString),
                 options => options.CheckpointScope = checkpointScope);
@@ -162,36 +165,9 @@ public class ProjectionManagerTests(PostgresFixture fixture) : IClassFixture<Pos
     [Fact]
     public async Task GetAllStatusesAsync_ReturnsEmptyList_WhenNoProjectionsAndNoRecords()
     {
-        // Arrange - use a minimal setup without projections
-        var services = new ServiceCollection();
-        services.AddDbContext<EventStoreDbContext>(options =>
-            options.UseNpgsql(fixture.ConnectionString));
-        services.AddEventStore(c => c.ExistingDbContext<EventStoreDbContext>());
-        services.AddLogging();
-        
-        // Manually register a minimal ProjectionManager for testing (no projections registered)
-        services.AddScoped<IProjectionManager>(sp =>
-        {
-            var db = sp.GetRequiredService<EventStoreDbContext>();
-            var lockProvider = new PostgresDistributedSynchronizationProvider(fixture.ConnectionString);
-            var logger = sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<ProjectionManager<EventStoreDbContext>>>();
-            // Use reflection to create instance since constructor is internal
-            var type = typeof(ProjectionManager<>).MakeGenericType(typeof(EventStoreDbContext));
-            var ctor = type.GetConstructors(System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)[0];
-            return (IProjectionManager)ctor.Invoke(new object[]
-            {
-                db,
-                lockProvider,
-                Enumerable.Empty<ProjectionRegistration>(),
-                logger,
-                sp,
-                Microsoft.Extensions.Options.Options.Create(new ProjectionDaemonOptions())
-            });
-        });
-
-        var provider = services.BuildServiceProvider();
+        using var provider = BuildServiceProvider(registerProjection: false);
         using var scope = provider.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<EventStoreDbContext>();
+        var db = scope.ServiceProvider.GetRequiredService<TestDbContext>();
         await db.Database.EnsureCreatedAsync(TestContext.Current.CancellationToken);
         
         // Clean up any existing records
