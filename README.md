@@ -278,6 +278,12 @@ tracks application changes, including changes made by handlers. Check those
 changes before retrying with the same context. A retry runs handlers again for
 the current changes.
 
+When two `AppendAsync` calls race, both can run inline handlers before the
+database determines the winner. On a stream write conflict the losing append
+discards its tracked inserts and restores edits and deletes before returning
+an already-committed result or reporting the conflict. Changes pending before
+the append remain available for the caller's next save.
+
 Keep inline work inside the tracked state of the same context. Handlers must not
 call `SaveChanges`, append another stream, execute direct SQL, publish messages,
 make network calls, or use a separate context. Use `ISubscription<T>` or
