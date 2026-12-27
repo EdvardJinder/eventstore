@@ -310,7 +310,6 @@ internal sealed class DbContextEventStore(DbContext db) : IEventStore
 
         var previousVersion = stream.CurrentVersion;
         new DbContextStream(stream, db).Append(eventList);
-        var appendEntries = CaptureAppendEntries(pendingChanges);
         SuppressUnrelatedChanges(pendingChanges);
 
         try
@@ -330,7 +329,7 @@ internal sealed class DbContextEventStore(DbContext db) : IEventStore
         }
         catch (DbUpdateException ex) when (IsEventStoreWriteConflict(ex))
         {
-            DetachAppendEntries(appendEntries);
+            DiscardConflictingAppend(pendingChanges);
 
             eventRetry = await ResolveRetryAsync(ex);
             if (eventRetry is not null)
@@ -790,11 +789,27 @@ internal sealed class DbContextEventStore(DbContext db) : IEventStore
             innerException);
     }
 
-    private void DetachAppendEntries(IEnumerable<object> appendEntries)
+    private void DiscardConflictingAppend(IReadOnlyList<SuppressedEntry> pendingChanges)
     {
-        foreach (var entity in appendEntries)
+        // Inline handlers and projections can add, edit or remove rows inside SaveChanges.
+        // Inspect the failed unit of work while the caller's changes are still suppressed.
+        var callerEntities = pendingChanges.Select(change => change.Entity)
+            .ToHashSet(ReferenceEqualityComparer.Instance);
+        var changes = db.ChangeTracker.Entries()
+            .Where(entry => IsPending(entry.State) && !callerEntities.Contains(entry.Entity))
+            .ToArray();
+
+        foreach (var entry in changes)
         {
-            db.Entry(entity).State = EntityState.Detached;
+            if (entry.State == EntityState.Added || entry.Entity is DbEvent or DbStream or DbSnapshot)
+            {
+                entry.State = EntityState.Detached;
+            }
+            else
+            {
+                entry.CurrentValues.SetValues(entry.OriginalValues);
+                entry.State = EntityState.Unchanged;
+            }
         }
     }
 
@@ -823,20 +838,6 @@ internal sealed class DbContextEventStore(DbContext db) : IEventStore
                 entry.CurrentValues.Clone(),
                 entry.OriginalValues.Clone()))
             .ToArray();
-
-    private IReadOnlyList<object> CaptureAppendEntries(
-        IReadOnlyList<SuppressedEntry> pendingChanges)
-    {
-        var pendingEntities = pendingChanges
-            .Select(change => change.Entity)
-            .ToHashSet(ReferenceEqualityComparer.Instance);
-        return db.ChangeTracker.Entries()
-            .Where(entry =>
-                IsPending(entry.State)
-                && !pendingEntities.Contains(entry.Entity))
-            .Select(entry => entry.Entity)
-            .ToArray();
-    }
 
     private static void ValidateNoPendingTargetChanges(
         IEnumerable<SuppressedEntry> pendingChanges,
