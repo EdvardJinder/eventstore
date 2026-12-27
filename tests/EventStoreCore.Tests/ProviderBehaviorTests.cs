@@ -57,6 +57,63 @@ public class ProviderBehaviorTests : IClassFixture<PostgresFixture>, IClassFixtu
 
     [Theory]
     [MemberData(nameof(Providers))]
+    public async Task CompactAppend_DoesNotMaterializeExistingEvents(ProviderKind provider)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var counter = new EventMaterializationCounter();
+        await using var context = CreateContext(provider, counter);
+        await context.Database.EnsureCreatedAsync(ct);
+        var id = Guid.NewGuid();
+        context.Streams.StartStream(id, events: Enumerable.Range(1, 100).Select(i => new SampleEvent { Name = i.ToString() }));
+        await context.SaveChangesAsync(ct);
+        context.ChangeTracker.Clear();
+
+        var first = await context.Streams.AppendAsync(new AppendOperation(
+            id, ExpectedVersion.Exact(100), [new SampleEvent { Name = "101" }]), ct);
+        Assert.Equal(101, Assert.Single(first.Events).StreamVersion);
+        Assert.Equal(0, counter.Count);
+        context.ChangeTracker.Clear();
+
+        var operation = new AppendOperation(id, ExpectedVersion.Exact(101),
+            [
+                new SampleEvent { Name = "102" }.WithEventId(Guid.NewGuid()),
+                new SampleEvent { Name = "103" }.WithEventId(Guid.NewGuid())
+            ]);
+        var second = await context.Streams.AppendAsync(operation, ct);
+        Assert.Equal(101, second.PreviousVersion);
+        Assert.Equal(103, second.CurrentVersion);
+        Assert.Equal([102L, 103L], second.Events.Select(e => e.StreamVersion));
+        Assert.Equal(0, counter.Count);
+        Assert.Equal(2, context.ChangeTracker.Entries<DbEvent>().Count());
+
+        var retry = await context.Streams.AppendAsync(operation, ct);
+        Assert.True(retry.WasAlreadyCommitted);
+        Assert.Equal(second.Events, retry.Events);
+        Assert.Equal(2, counter.Count);
+
+        var full = await context.Streams.AppendAsync(
+            id, ExpectedVersion.Exact(103), [new SampleEvent { Name = "104" }], ct);
+        Assert.Equal(Enumerable.Range(1, 104).Select(i => (long)i), full.Events.Select(e => e.Version));
+        await context.Database.EnsureDeletedAsync(ct);
+    }
+
+    private sealed class EventMaterializationCounter : IMaterializationInterceptor
+    {
+        public int Count { get; private set; }
+
+        public object InitializedInstance(MaterializationInterceptionData data, object entity)
+        {
+            if (entity is DbEvent)
+            {
+                Count++;
+            }
+
+            return entity;
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(Providers))]
     public async Task EventStore_ReadsLargeStreamsAcrossPageBoundaries(ProviderKind provider)
     {
         await using var context = CreateContext(provider);

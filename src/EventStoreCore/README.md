@@ -83,6 +83,12 @@ var result = await eventStore.AppendAsync(
     cancellationToken);
 ```
 
+The compact overload checks the stream version and supplied IDs without
+loading historical events. When a snapshot is due, the store reads the events
+since the oldest required snapshot. Creating the first snapshot or rebuilding
+an incompatible one can require the full history. Overloads that return
+`IReadOnlyStream` still read the complete stream after committing.
+
 The first successful attempt enforces `ExpectedVersion`. If the event IDs
 are already present, an exact retry recovers the original version range and
 event identities without loading the stream. If another writer commits the

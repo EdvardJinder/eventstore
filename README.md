@@ -812,9 +812,16 @@ AppendResult result = await eventStore.AppendAsync(operation, ct);
 ```
 
 `AppendResult` contains the previous and committed stream versions plus each
-committed event ID, stream version, and global sequence. It does not materialize
-the stream. `WasAlreadyCommitted` distinguishes a recovered retry result from
-the attempt that performed the write.
+committed event ID, stream version, and global sequence. `WasAlreadyCommitted`
+distinguishes a recovered retry result from the attempt that performed the write.
+
+For long streams, use `AppendAsync(AppendOperation)` when you only need the
+commit result. EF Core reads the stream version and checks any supplied IDs
+without loading the existing events. When a snapshot is due, the store reads
+the events needed to update it. A first snapshot or a schema rebuild can
+require the full history. Overloads returning `IReadOnlyStream` still load all
+events after the write. See the [PostgreSQL append benchmark](benchmarks/EventStoreCore.AppendBenchmarks/README.md)
+for a reproducible comparison.
 
 Event IDs are global, not scoped by tenant or stream. Every event in a retryable
 batch must have a caller-supplied ID. The IDs must resolve to the same

@@ -1,4 +1,7 @@
 <Solution>
+  <Folder Name="/benchmarks/">
+    <Project Path="benchmarks/EventStoreCore.AppendBenchmarks/EventStoreCore.AppendBenchmarks.csproj" />
+  </Folder>
   <Folder Name="/src/">
     <Project Path="src/EventStoreCore.Abstractions/EventStoreCore.Abstractions.csproj" />
     <Project Path="src/EventStoreCore.Scheduling/EventStoreCore.Scheduling.csproj" />
