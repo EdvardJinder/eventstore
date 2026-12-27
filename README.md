@@ -340,6 +340,15 @@ Unknown events excluded by a persisted filter are not materialized. A matching u
 `HandlesAll` projection by default. `IgnoreUnknown` explicitly skips it, while a projection using
 `Handles<T>` continues to skip unresolvable CLR types because they cannot match its CLR allow-list.
 
+## Workflow orchestration
+
+Use a subscription for a single action such as publishing an order approval.
+When fulfillment must wait for stock, handle a deadline and release a reservation
+on cancellation, a subscription can start an external workflow. See
+[Starting workflows from subscriptions](docs/workflow-handoff.md) for tested
+Temporal and Durable Task examples, a comparison with MassTransit, and how to
+handle retries and replay.
+
 ## Durable scheduled work
 
 Use scheduler-backed subscriptions for durable delayed work. Keep scheduling out of inline projections: delayed jobs are external side effects and belong in the at-least-once subscription pipeline.

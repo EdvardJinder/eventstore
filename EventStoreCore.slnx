@@ -25,5 +25,6 @@
   <Folder Name="/tests/">
     <Project Path="tests/EventStoreCore.Scheduling.Tests/EventStoreCore.Scheduling.Tests.csproj" />
     <Project Path="tests/EventStoreCore.Tests/EventStoreCore.Tests.csproj" />
+    <Project Path="tests/EventStoreCore.WorkflowExamples.Tests/EventStoreCore.WorkflowExamples.Tests.csproj" />
   </Folder>
 </Solution>

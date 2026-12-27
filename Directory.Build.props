@@ -1,7 +1,8 @@
 <Project>
-  <!-- Source projects are independently shipped; the two test projects are not. -->
+  <!-- Apply package documentation and validation settings outside test projects. -->
   <PropertyGroup Condition="'$(MSBuildProjectName)' != 'EventStoreCore.Tests'
-                            and '$(MSBuildProjectName)' != 'EventStoreCore.Scheduling.Tests'">
+                            and '$(MSBuildProjectName)' != 'EventStoreCore.Scheduling.Tests'
+                            and '$(MSBuildProjectName)' != 'EventStoreCore.WorkflowExamples.Tests'">
     <!-- XML files are emitted beside each assembly and are included by NuGet pack. -->
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
 
