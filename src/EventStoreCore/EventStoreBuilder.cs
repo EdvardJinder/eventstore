@@ -17,14 +17,14 @@ internal sealed class EventStoreBuilder(
         Provider = provider;
     }
 
-    public IEventStoreBuilder AddSubscription<TSubscription>() where TSubscription : class, ISubscription
+    public IEventStoreBuilder AddSubscription<TSubscription>() where TSubscription : ISubscription
     {
         return AddSubscription<TSubscription>(_ => { });
     }
 
     public IEventStoreBuilder AddSubscription<TSubscription>(
         Action<SubscriptionRegistrationOptions> configure)
-        where TSubscription : class, ISubscription
+        where TSubscription : ISubscription
     {
         ArgumentNullException.ThrowIfNull(configure);
         var options = new SubscriptionRegistrationOptions();

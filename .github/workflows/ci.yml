@@ -43,6 +43,10 @@ jobs:
         shell: pwsh
         run: ./eng/Validate-Packages.ps1 artifacts/packages
 
+      - name: Check 1.0.1 source and binary compatibility
+        shell: pwsh
+        run: ./eng/Test-Compatibility.ps1 artifacts/packages
+
       - name: Build packed-package consumer
         run: >
           dotnet build tests/EventStoreCore.PackageSmoke/EventStoreCore.PackageSmoke.csproj

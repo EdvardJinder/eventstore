@@ -20,7 +20,10 @@ public static class DbContextExtensions
         /// </summary>
         public IEventLogReader EventLog => dbContext.EventLog();
 
-        internal DbSet<DbEvent> Events => dbContext.Events();
+        /// <summary>
+        /// Gets the <see cref="DbEvent" /> DbSet for the current context.
+        /// </summary>
+        public DbSet<DbEvent> Events => dbContext.Events();
 
     }
     private static IEventStore Streams(this DbContext dbContext)

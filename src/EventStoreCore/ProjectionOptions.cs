@@ -3,7 +3,10 @@ using EventStoreCore.Abstractions;
 namespace EventStoreCore;
 
 
-internal sealed class ProjectionOptions : IProjectionOptions
+/// <summary>
+/// Configuration for projection event handling.
+/// </summary>
+public sealed class ProjectionOptions : IProjectionOptions
 {
     private readonly HashSet<Type> _handledEventTypes = new();
     private readonly HashSet<Type> _ignoredEventTypes = new();
@@ -13,6 +16,18 @@ internal sealed class ProjectionOptions : IProjectionOptions
     private readonly HashSet<Guid> _tenantIds = [];
     private bool HandlesAllEvents = true;
     private bool _ignoreUnknown;
+
+    internal int ProjectionVersion { get; private set; } = 1;
+
+    /// <summary>
+    /// Sets the fallback version for a projection without a projection version attribute.
+    /// </summary>
+    /// <param name="version">A positive version number.</param>
+    public void Version(int version)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(version);
+        ProjectionVersion = version;
+    }
 
     internal string? LogicalName { get; private set; }
 
@@ -84,6 +99,11 @@ internal sealed class ProjectionOptions : IProjectionOptions
     /// True when <see cref="IgnoreUnknown"/> was called or the projection uses explicit <see cref="Handles{T}()" /> registration.
     /// </summary>
     internal bool ShouldIgnoreUnknown => _ignoreUnknown || !HandlesAllEvents;
+
+    /// <summary>Checks the configured CLR event filters using the original 1.0 method name.</summary>
+    /// <param name="eventType">The CLR event type.</param>
+    /// <returns>Whether this type is handled by the projection.</returns>
+    public bool IsHandeled(Type eventType) => IsHandled(eventType);
 
     internal bool IsHandled(Type eventType)
     {

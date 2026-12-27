@@ -5,7 +5,10 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace EventStoreCore;
 
-internal class DbContextStream : IStream
+/// <summary>
+/// EF Core-backed stream implementation.
+/// </summary>
+public class DbContextStream : IStream
 {
     private readonly DbStream _dbStream;
     private readonly DbContext? _db;
@@ -120,7 +123,7 @@ internal class DbContextStream : IStream
         _events = null;
     }
 
-    protected IReadOnlyList<IEvent> MaterializeEvents(IEnumerable<DbEvent> events)
+    private protected IReadOnlyList<IEvent> MaterializeEvents(IEnumerable<DbEvent> events)
         => events
             .OrderBy(e => e.Version)
             .Select(e => e.ToEvent(_registry, Serializer))
@@ -128,7 +131,11 @@ internal class DbContextStream : IStream
 
 }
 
-internal class DbContextStream<T> : DbContextStream, IStream<T> where T : IState, new()
+/// <summary>
+/// EF Core-backed typed stream implementation.
+/// </summary>
+/// <typeparam name="T">The state type rebuilt from the stream.</typeparam>
+public class DbContextStream<T> : DbContextStream, IStream<T> where T : IState, new()
 {
     private readonly T? _snapshotState;
     private readonly IReadOnlyList<IEvent>? _stateEvents;

@@ -26,7 +26,7 @@ internal sealed class EfCoreEventEventStoreBuilder<TDbContext>(
 
         var versionAttr = typeof(TProjection).GetCustomAttributes(typeof(ProjectionVersionAttribute), false)
             .FirstOrDefault() as ProjectionVersionAttribute;
-        var version = versionAttr?.Version ?? 1;
+        var version = versionAttr?.Version ?? options.ProjectionVersion;
 
         var projectionName = options.LogicalName ?? typeof(TProjection).FullName ?? typeof(TProjection).Name;
         if (!projectionNames.Add(projectionName))
@@ -46,7 +46,7 @@ internal sealed class EfCoreEventEventStoreBuilder<TDbContext>(
         }
         else
         {
-            services.AddSingleton<ISubscription>(_ => new EventualProjectionSubscription<TDbContext, TProjection, TSnapshot>(options));
+            services.AddSingleton<ISubscription>(sp => new EventualProjectionSubscription<TDbContext, TProjection, TSnapshot>(options, sp));
         }
     }
 

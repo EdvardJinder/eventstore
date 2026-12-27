@@ -17,9 +17,12 @@ services.AddEventStore(builder =>
 ```
 
 The integration uses the regular at-least-once subscription pipeline. Publisher
-implementations must be idempotent and should use the source EventStore
-`EventId` as the delivery-deduplication key. EventStoreCore owns checkpointing;
-the publisher owns transport authentication, retries, and destination behavior.
+implementations must be idempotent. The mapping above uses the source EventStore
+`EventId` as the delivery-deduplication key. The 1.0.1 custom overload
+`MapEvent<TEvent>(transform)` preserves the ID returned by the transform. Supply
+a stable ID there or call `MapEvent<TEvent>(transform, preserveCloudEventId: false)`
+to select the EventStore ID. EventStoreCore owns checkpointing. The publisher
+owns transport authentication, retries, and destination behavior.
 
 ## Entity outbox
 

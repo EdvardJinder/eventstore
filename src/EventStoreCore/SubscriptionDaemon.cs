@@ -22,11 +22,21 @@ public sealed class SubscriptionDaemon<TDbContext>(
     IServiceProvider serviceProvider,
     IDistributedLockProvider distributedLockProvider,
     IOptions<SubscriptionOptions> options,
-    TimeProvider? timeProvider = null
+    TimeProvider? timeProvider
     )
     : BackgroundService
     where TDbContext : DbContext
 {
+    /// <summary>Creates a subscription daemon using the system clock.</summary>
+    public SubscriptionDaemon(
+        ILogger<SubscriptionDaemon<TDbContext>> logger,
+        IServiceProvider serviceProvider,
+        IDistributedLockProvider distributedLockProvider,
+        IOptions<SubscriptionOptions> options)
+        : this(logger, serviceProvider, distributedLockProvider, options, null)
+    {
+    }
+
     private readonly SubscriptionOptions _options = options.Value;
 
     private readonly IServiceProvider _serviceProvider = serviceProvider;

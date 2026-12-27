@@ -66,12 +66,14 @@ public interface IEventStore
     /// <param name="options">Range, direction, and page-size options.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>A page when the stream exists; otherwise null.</returns>
+    /// <exception cref="NotSupportedException">The store does not support bounded reads.</exception>
     Task<StreamPage?> ReadPageAsync(
         string streamType,
         Guid streamId,
         Guid tenantId,
         StreamReadOptions options,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("This event store does not support bounded reads.");
 
     /// <summary>
     /// Asynchronously enumerates a bounded stream range without loading the entire range.
@@ -82,12 +84,14 @@ public interface IEventStore
     /// <param name="options">Range, direction, and internal page-size options.</param>
     /// <param name="cancellationToken">Cancellation token observed between and during page queries.</param>
     /// <returns>Events in the requested ordering. A missing stream and an empty range both enumerate no events.</returns>
+    /// <exception cref="NotSupportedException">The store does not support bounded reads.</exception>
     IAsyncEnumerable<IEvent> ReadAsync(
         string streamType,
         Guid streamId,
         Guid tenantId,
         StreamReadOptions options,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("This event store does not support bounded reads.");
 
     /// <summary>
     /// Appends events using optimistic concurrency expectations.

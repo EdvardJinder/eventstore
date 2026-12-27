@@ -13,12 +13,12 @@ public interface IReadOnlyStream
     /// <summary>
     /// The logical stream type. The empty string identifies the default stream type.
     /// </summary>
-    string StreamType { get; }
+    string StreamType => string.Empty;
 
     /// <summary>
     /// The tenant identifier. <see cref="Guid.Empty"/> identifies the default tenant.
     /// </summary>
-    Guid TenantId { get; }
+    Guid TenantId => Guid.Empty;
 
     /// <summary>
     /// The current stream version.
@@ -39,6 +39,20 @@ public interface IReadOnlyStream
 public interface IReadOnlyStream<out T> : IReadOnlyStream
     where T : IState
 {
+    // Keep the 1.0 slots for compiled callers and explicit implementations.
+    /// <inheritdoc cref="IReadOnlyStream.Id"/>
+    new Guid Id { get; }
+
+    /// <inheritdoc cref="IReadOnlyStream.Version"/>
+    new long Version { get; }
+
+    /// <inheritdoc cref="IReadOnlyStream.Events"/>
+    new IReadOnlyList<IEvent> Events { get; }
+
+    Guid IReadOnlyStream.Id => Id;
+    long IReadOnlyStream.Version => Version;
+    IReadOnlyList<IEvent> IReadOnlyStream.Events => Events;
+
     /// <summary>
     /// The state rebuilt from the stream events.
     /// </summary>

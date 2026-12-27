@@ -12,4 +12,20 @@
     <!-- Run the SDK's package checks for every independently shipped project. -->
     <EnablePackageValidation>true</EnablePackageValidation>
   </PropertyGroup>
+
+  <!-- Compare every package shipped in 1.0.1 with its published assembly during pack.
+       New providers and scheduling packages have no 1.0.1 baseline. -->
+  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'EventStoreCore'
+                            or '$(MSBuildProjectName)' == 'EventStoreCore.Abstractions'
+                            or '$(MSBuildProjectName)' == 'EventStoreCore.CloudEvents'
+                            or '$(MSBuildProjectName)' == 'EventStoreCore.Endpoints'
+                            or '$(MSBuildProjectName)' == 'EventStoreCore.EventGrid'
+                            or '$(MSBuildProjectName)' == 'EventStoreCore.MassTransit'
+                            or '$(MSBuildProjectName)' == 'EventStoreCore.Postgres'
+                            or '$(MSBuildProjectName)' == 'EventStoreCore.SDK'
+                            or '$(MSBuildProjectName)' == 'EventStoreCore.SqlServer'
+                            or '$(MSBuildProjectName)' == 'EventStoreCore.Testing'">
+    <PackageValidationBaselineVersion>1.0.1</PackageValidationBaselineVersion>
+    <ApiCompatEnableRuleCannotChangeParameterName>true</ApiCompatEnableRuleCannotChangeParameterName>
+  </PropertyGroup>
 </Project>

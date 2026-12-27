@@ -9,6 +9,22 @@ namespace EventStoreCore.Tests;
 public class DbProjectionStatusTests
 {
     [Fact]
+    public void Legacy_tenant_status_requires_scoped_counts_to_calculate_progress()
+    {
+        var status = new DbProjectionStatus
+        {
+            ProjectionName = "orders",
+            CheckpointScope = CheckpointScope.Tenant,
+            TenantId = Guid.NewGuid(),
+            TotalEvents = 10,
+            Position = 200
+        };
+
+        Assert.Null(status.ToDto().ProgressPercentage);
+        Assert.Equal(30, status.ToDto(totalEvents: 10, processedEvents: 3).ProgressPercentage);
+    }
+
+    [Fact]
     public void ToDto_WithAllPropertiesSet_MapsCorrectly()
     {
         // Arrange

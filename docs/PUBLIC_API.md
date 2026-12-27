@@ -1,6 +1,8 @@
 # Public API policy
 
-EventStoreCore is still pre-1.0. Public API changes may be made between beta releases, but they must be intentional, documented here, and covered by the public API contract tests.
+The 1.1 release line preserves the public source and binary contracts published in 1.0.1.
+Add new capabilities through overloads, separate interfaces or default interface
+implementations. Reserve removals and incompatible signature changes for a major release.
 
 ## Supported extension points
 
@@ -14,20 +16,41 @@ The supported contracts are deliberately concentrated in these areas:
 - `EventStoreCore.Endpoints` and `EventStoreCore.SDK`: admin endpoint registration and its client contract.
 - `EventStoreCore.Testing`: behavior-test base classes intended for application test projects.
 
-EF persistence rows, EF-backed stream/store implementations, materialization helpers, daemon registrations, and other orchestration types are implementation details. Consumers should use the interfaces, builders, options, and provider extensions above rather than resolving or constructing implementation types.
+For new code, use the interfaces, builders and provider extensions above. Types
+published in 1.0.1 remain public even when they expose EF implementation details.
+Keep new implementation types internal where possible.
 
 ## API review
 
-Every shipped project generates XML documentation and enables the .NET SDK package validator. `eng/PublicApiBaseline.txt` records the documented symbols from every package, and CI compares each packed artifact with that reviewed baseline. The contract suite also locks down stream-interface and implementation-visibility boundaries. When adding, removing, or changing a public symbol:
+During pack, the .NET SDK compares the ten previously shipped packages with
+their NuGet 1.0.1 assemblies. The version and package list live in
+`Directory.Build.props`. The separate `eng/PublicApiBaseline.txt` records
+documented symbols in the current release, including new packages.
 
 1. Add a behavior or compile-time contract test for the new API.
 2. Pack the solution, review the affected API, and run `eng/Validate-Packages.ps1 <package-directory> -UpdateBaseline` when the change is intentional.
-3. Pack the solution and run the packed-package validation before publishing.
+3. Run `eng/Validate-Packages.ps1 <package-directory>` and
+   `eng/Test-Compatibility.ps1 <package-directory>` against a fresh output directory.
+   The latter runs a 1.0.1 consumer, rebuilds it against the candidate, then runs the
+   original consumer DLL with the candidate's dependency graph.
 
-## Pre-1.0 compatibility notes
+## Upgrading from 1.0.1
 
-The following changes are intentional for the next beta:
+Upgrade the EventStoreCore packages together. API compatibility does not eliminate
+the application-owned EF migration. Review the [database upgrade steps](../README.md#migration-steps-for-existing-databases)
+and the [checkpoint ordering requirements](../README.md#checkpoint-ordering-upgrade).
 
+- `IEventStoreEndpointsClient` retains its DTO lookups. The same registration
+  provides `IEventStoreAdminClient` for `*ResponseAsync` lookups and entity-outbox
+  management. See the [SDK examples](../src/EventStoreCore.SDK/README.md).
+- The one-argument custom CloudEvent mapping preserves the transform's ID.
+  Supply `preserveCloudEventId: false` to use the EventStore ID.
+- Existing scoped subscriptions continue to receive the original three-argument
+  handler call. Daemons pass the active scope to implementations that support it.
+  `SubscriptionOptions` remains in the global namespace as published in 1.0.1.
+- Older custom stores and builders can keep their existing implementations.
+  Unsupported bounded reads, stable projection names, schema upcasters and
+  configured or typed subscriptions raise `NotSupportedException` when requested.
 - `IEvent<T>` and `IOutboxEvent<T>` now share `IEventEnvelope<T>`, and
   `IInlineEventHandler<T>` plus the Core inline-handler builder add
   same-`DbContext` transactional reactions without changing subscription
@@ -42,12 +65,13 @@ The following changes are intentional for the next beta:
   `EventStoreIdempotencyConflictException` expose committed write identity and
   conflicting event-ID reuse without exposing EF persistence types.
 - `IReadOnlyStream<T>` now inherits `IReadOnlyStream`, and `IStream<T>` now inherits both `IReadOnlyStream<T>` and `IStream`.
-- All stream interfaces expose the complete persistence identity: `Id`, `StreamType`, and `TenantId`.
-- Generic stream interfaces inherit common members instead of declaring duplicates.
-- Projection versions are configured exclusively with `ProjectionVersionAttribute`; the default is version 1. The concrete projection-options implementation and its former `Version(int)` method are no longer public.
-- The misspelled projection matching helper `IsHandeled` was renamed to `IsHandled` and made internal.
+- Typed streams retain their original members for explicit implementations and compiled
+  callers. Legacy streams default to an empty stream type and `Guid.Empty` tenant.
+- `ProjectionVersionAttribute` takes precedence over the concrete
+  `ProjectionOptions.Version(int)` fallback. The default is version 1. The
+  original `IsHandeled` spelling remains available for existing callers.
 - Projection options expose composable logical event type, stream type, stream ID, and tenant filters alongside the existing CLR event-type handling API.
-- EF persistence rows and EF-backed store/stream implementations are internal. Public event and stream interfaces remain the supported consumption boundary.
+- Existing EF rows, `db.Events`, event constructors and materialization helpers remain accessible.
 - `DbOutboxMessage` and `DbOutboxSubscription` remain public for backwards
   compatibility.
 - Official relational provider packages are versioned with Core and configure

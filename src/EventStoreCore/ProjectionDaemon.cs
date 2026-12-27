@@ -25,6 +25,16 @@ public sealed class ProjectionDaemon<TDbContext> : BackgroundService
 
     internal IReadOnlyList<ProjectionRegistration> Projections => _projections;
 
+    /// <summary>Creates a projection daemon using the system clock.</summary>
+    public ProjectionDaemon(
+        ILogger<ProjectionDaemon<TDbContext>> logger,
+        IServiceProvider serviceProvider,
+        IDistributedLockProvider distributedLockProvider,
+        IOptions<ProjectionDaemonOptions> options)
+        : this(logger, serviceProvider, distributedLockProvider, options, null)
+    {
+    }
+
     /// <summary>
     /// Creates a new projection daemon.
     /// </summary>
@@ -38,8 +48,7 @@ public sealed class ProjectionDaemon<TDbContext> : BackgroundService
         IServiceProvider serviceProvider,
         IDistributedLockProvider distributedLockProvider,
         IOptions<ProjectionDaemonOptions> options,
-        TimeProvider? timeProvider = null)
-
+        TimeProvider? timeProvider)
     {
         _logger = logger;
         _serviceProvider = serviceProvider;

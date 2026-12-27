@@ -5,9 +5,18 @@ using EventStoreCore.Abstractions;
 
 namespace EventStoreCore;
 
-internal static class EventExtensions
+/// <summary>
+/// Extension helpers for translating persisted events.
+/// </summary>
+public static class EventExtensions
 {
-    internal static IEvent ToEvent(this DbEvent dbEvent)
+    /// <summary>
+    /// Converts a <see cref="DbEvent" /> record into a runtime <see cref="IEvent" /> instance.
+    /// </summary>
+    /// <param name="dbEvent">The persisted event record.</param>
+    /// <returns>The deserialized event wrapper.</returns>
+    /// <exception cref="EventMaterializationException">Thrown when the event type or payload cannot be loaded.</exception>
+    public static IEvent ToEvent(this DbEvent dbEvent)
     {
         return ToEventCore(dbEvent, null, new SystemTextJsonEventStoreSerializer());
     }

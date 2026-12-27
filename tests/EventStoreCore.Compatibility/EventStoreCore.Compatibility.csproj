@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <EnablePackageValidation>false</EnablePackageValidation>
+    <StoreVersion Condition="'$(StoreVersion)' == ''">1.0.1</StoreVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="EventStoreCore.Postgres" Version="[$(StoreVersion)]" />
+    <PackageReference Include="EventStoreCore.SDK" Version="[$(StoreVersion)]" />
+    <PackageReference Include="EventStoreCore.CloudEvents" Version="[$(StoreVersion)]" />
+  </ItemGroup>
+  <!-- Use the same patched transitive dependencies as Core when running the old binaries. -->
+  <ItemGroup Condition="'$(StoreVersion)' == '1.0.1'">
+    <PackageReference Include="MySqlConnector" Version="2.6.2" />
+    <PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.16" />
+  </ItemGroup>
+</Project>

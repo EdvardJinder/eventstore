@@ -45,8 +45,10 @@ public interface IEventTypeBuilder<TEvent>
     /// <param name="toSchemaVersion">The target schema version produced by the upcaster.</param>
     /// <param name="upcaster">Transforms the stored representation without transport-specific concepts.</param>
     /// <returns>The builder for chaining.</returns>
+    /// <exception cref="NotSupportedException">The builder does not support schema-version upcasters.</exception>
     IEventTypeBuilder<TEvent> AddUpcaster(
         int fromSchemaVersion,
         int toSchemaVersion,
-        Func<string, string> upcaster);
+        Func<string, string> upcaster) =>
+        throw new NotSupportedException("This event type builder does not support schema-version upcasters.");
 }

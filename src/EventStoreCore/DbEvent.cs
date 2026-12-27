@@ -1,6 +1,9 @@
 namespace EventStoreCore;
 
-internal sealed class DbEvent
+/// <summary>
+/// Represents a persisted event record.
+/// </summary>
+public sealed class DbEvent
 {
     /// <summary>
     /// The tenant identifier for multi-tenant scenarios.

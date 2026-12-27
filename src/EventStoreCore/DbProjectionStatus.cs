@@ -2,7 +2,10 @@ using EventStoreCore.Abstractions;
 
 namespace EventStoreCore;
 
-internal sealed class DbProjectionStatus
+/// <summary>
+/// Represents the persistent state of a projection for tracking position, version, and status.
+/// </summary>
+public sealed class DbProjectionStatus
 {
     /// <summary>
     /// The unique name of the projection (typically the fully qualified type name).
@@ -64,16 +67,20 @@ internal sealed class DbProjectionStatus
     /// </summary>
     public DateTimeOffset? RebuildCompletedAt { get; set; }
 
+    /// <summary>Converts this checkpoint using its cached event count.</summary>
+    public ProjectionStatusDto ToDto() =>
+        ToDto(TotalEvents, CheckpointScope == Abstractions.CheckpointScope.Global ? Position : null);
+
     /// <summary>
     /// Converts this entity to a DTO for external consumption.
     /// </summary>
     /// <param name="totalEvents">The current number of events in this checkpoint scope.</param>
     /// <param name="processedEvents">The number of events at or before <see cref="Position" />.</param>
-    public ProjectionStatusDto ToDto(long? totalEvents = null, long? processedEvents = null)
+    internal ProjectionStatusDto ToDto(long? totalEvents, long? processedEvents)
     {
         var effectiveTotal = totalEvents ?? TotalEvents;
-        var progress = effectiveTotal.HasValue && effectiveTotal.Value > 0
-            ? Math.Min(100, Math.Round((double)(processedEvents ?? Position) / effectiveTotal.Value * 100, 2))
+        var progress = effectiveTotal is > 0 && processedEvents.HasValue
+            ? Math.Min(100, Math.Round((double)processedEvents.Value / effectiveTotal.Value * 100, 2))
             : (double?)null;
 
         return new ProjectionStatusDto(
