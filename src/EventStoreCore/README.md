@@ -96,6 +96,11 @@ same IDs between the ID lookup and the stream read, the store verifies the
 whole batch before checking the stream version. Both paths return the
 original result with `WasAlreadyCommitted = true`.
 
+If concurrent writers both reach `SaveChanges`, inline handlers can run in
+both contexts. The losing append rolls back its tracked changes on a stream
+write conflict so a later save cannot persist a second reaction. Changes
+already pending when the caller started the append are preserved.
+
 Reusing an event ID for a different request throws
 `EventStoreIdempotencyConflictException`. A different writer racing for the
 same stream version with new IDs still gets `EventStoreConcurrencyException`.
