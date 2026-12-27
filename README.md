@@ -797,6 +797,10 @@ the same stream cannot both commit the same next version.
 
 ## Runtime compatibility
 
+The [1.0.1 upgrade notes](docs/PUBLIC_API.md#upgrading-from-101) cover existing
+implementations, the admin SDK and CloudEvents. Keep the EventStoreCore packages
+on the same version and review the EF migration before deploying.
+
 All runtime and provider packages target `net10.0`. EventStoreCore uses EF Core
 10, and the EF Core 10 relational and official provider packages ship only
 `net10.0` assets. Earlier target frameworks therefore cannot be tested against

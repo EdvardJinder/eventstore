@@ -1,7 +1,5 @@
 using EventStoreCore.Abstractions;
 
-namespace EventStoreCore;
-
 /// <summary>
 /// Configuration options for subscription processing.
 /// </summary>

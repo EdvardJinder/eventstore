@@ -9,7 +9,9 @@ public interface IProjectionOptions
     /// Assigns a stable logical identity used by checkpoints, locks, status APIs, and logs.
     /// </summary>
     /// <param name="name">The non-empty logical projection name.</param>
-    void Name(string name);
+    /// <exception cref="NotSupportedException">The implementation does not support logical names.</exception>
+    void Name(string name) =>
+        throw new NotSupportedException("This projection options implementation does not support logical names.");
 
     /// <summary>
     /// Includes events with the specified logical event type.

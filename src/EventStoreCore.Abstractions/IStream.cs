@@ -19,5 +19,9 @@ public interface IStream : IReadOnlyStream
 public interface IStream<T> : IStream, IReadOnlyStream<T>
     where T : IState
 {
+    /// <inheritdoc cref="IStream.Append"/>
+    new void Append(params IEnumerable<object> events);
+
+    void IStream.Append(IEnumerable<object> events) => Append(events);
 }
 

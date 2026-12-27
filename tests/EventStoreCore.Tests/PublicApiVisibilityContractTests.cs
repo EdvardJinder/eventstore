@@ -6,32 +6,51 @@ namespace EventStoreCore.Tests;
 public sealed class PublicApiVisibilityContractTests
 {
     [Fact]
-    public void Projection_version_is_configured_exclusively_by_attribute()
+    public void Legacy_projection_version_is_available_only_on_the_concrete_options()
     {
         Assert.Null(typeof(IProjectionOptions).GetMethod("Version"));
         Assert.Equal(3, new ProjectionVersionAttribute(3).Version);
+        var options = new ProjectionOptions();
+        options.Version(4);
+        Assert.Equal(4, options.ProjectionVersion);
+        Assert.Throws<ArgumentOutOfRangeException>(() => options.Version(0));
     }
 
     [Fact]
-    public void Projection_matching_helpers_are_not_public_api()
+    public void Legacy_projection_matching_helper_delegates_to_current_filters()
     {
         Assert.Null(typeof(IProjectionOptions).GetMethod("IsHandeled"));
         Assert.Null(typeof(IProjectionOptions).GetMethod("IsHandled"));
-        Assert.False(typeof(ProjectionOptions).IsPublic);
-        Assert.Null(typeof(ProjectionOptions).GetMethod("IsHandeled"));
+        Assert.Null(typeof(ProjectionOptions).GetMethod("IsHandled"));
+        var options = new ProjectionOptions();
+        options.Handles<string>();
+        Assert.True(options.IsHandeled(typeof(string)));
+        Assert.False(options.IsHandeled(typeof(object)));
     }
 
     [Theory]
     [InlineData(typeof(DbEvent))]
     [InlineData(typeof(DbStream))]
-    [InlineData(typeof(DbSnapshot))]
     [InlineData(typeof(DbProjectionStatus))]
     [InlineData(typeof(DbSubscription))]
-    [InlineData(typeof(DbSchedulerEventApplication))]
     [InlineData(typeof(DbContextEventStore))]
-    [InlineData(typeof(DbContextEventLogReader))]
     [InlineData(typeof(DbContextStream))]
-    public void Persistence_and_ef_implementation_types_are_not_public(Type type)
+    [InlineData(typeof(DbContextStream<>))]
+    [InlineData(typeof(ProjectionOptions))]
+    [InlineData(typeof(ProjectionInterceptor<,>))]
+    [InlineData(typeof(EventualProjectionSubscription<,,>))]
+    [InlineData(typeof(EventExtensions))]
+    [InlineData(typeof(global::SubscriptionOptions))]
+    public void Published_1_0_types_remain_public(Type type)
+    {
+        Assert.True(type.IsPublic);
+    }
+
+    [Theory]
+    [InlineData(typeof(DbSnapshot))]
+    [InlineData(typeof(DbSchedulerEventApplication))]
+    [InlineData(typeof(DbContextEventLogReader))]
+    public void New_persistence_and_ef_implementation_types_stay_internal(Type type)
     {
         Assert.False(type.IsPublic);
     }

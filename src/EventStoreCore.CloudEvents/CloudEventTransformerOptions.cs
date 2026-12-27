@@ -12,17 +12,27 @@ public sealed class CloudEventTransformerOptions
     internal HashSet<Type> _preservedCloudEventIds = [];
 
     /// <summary>
+    /// Registers a custom mapping and preserves its CloudEvent ID as in 1.0.
+    /// Pass <c>preserveCloudEventId: false</c> to use the stable EventStore event ID.
+    /// </summary>
+    /// <typeparam name="TEvent">The event payload type.</typeparam>
+    /// <param name="transform">Transformation function.</param>
+    public void MapEvent<TEvent>(Func<IEvent<TEvent>, CloudEvent> transform)
+        where TEvent : class =>
+        MapEvent(transform, preserveCloudEventId: true);
+
+    /// <summary>
     /// Registers a custom CloudEvent mapping for the given event type.
     /// </summary>
     /// <typeparam name="TEvent">The event payload type.</typeparam>
     /// <param name="transform">Transformation function.</param>
     /// <param name="preserveCloudEventId">
     /// Whether to preserve the ID returned by <paramref name="transform"/>.
-    /// The default replaces it with the stable EventStore event ID.
+    /// Set to false to replace it with the stable EventStore event ID.
     /// </param>
     public void MapEvent<TEvent>(
         Func<IEvent<TEvent>, CloudEvent> transform,
-        bool preserveCloudEventId = false)
+        bool preserveCloudEventId)
         where TEvent : class
     {
         _mappings[typeof(TEvent)] = (ievent) => transform((IEvent<TEvent>)ievent);
@@ -46,6 +56,7 @@ public sealed class CloudEventTransformerOptions
     public void MapEvent<TEvent>(string type, string source, Func<IEvent<TEvent>, string> subject)
        where TEvent : class
     {
+        _preservedCloudEventIds.Remove(typeof(TEvent));
         _mappings[typeof(TEvent)] = (ievent) =>
         {
             return new CloudEvent(

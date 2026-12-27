@@ -16,6 +16,8 @@ Use this checklist when preparing a package release:
       dependency metadata with the package-consumer smoke tests.
 - [ ] Record intentional public API changes in the compatibility baseline before
       publishing.
+- [ ] Run `eng/Test-Compatibility.ps1 <package-directory>` to verify both
+      the 1.0.1 consumer binary and its source against the release packages.
 
 ## NuGet publication
 

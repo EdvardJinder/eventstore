@@ -1,6 +1,9 @@
 namespace EventStoreCore;
 
-internal sealed class DbStream
+/// <summary>
+/// Represents a persisted event stream and its metadata.
+/// </summary>
+public sealed class DbStream
 {
     /// <summary>
     /// The tenant identifier for multi-tenant scenarios.

@@ -11,7 +11,7 @@ namespace EventStoreCore;
 /// </summary>
 /// <typeparam name="TProjection">The projection implementation.</typeparam>
 /// <typeparam name="TSnapshot">The snapshot type.</typeparam>
-internal sealed class ProjectionInterceptor<TProjection, TSnapshot> : SaveChangesInterceptor
+public sealed class ProjectionInterceptor<TProjection, TSnapshot> : SaveChangesInterceptor
     where TProjection : IProjection<TSnapshot>, new()
     where TSnapshot : class, new()
 {

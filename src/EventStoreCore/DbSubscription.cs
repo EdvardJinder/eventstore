@@ -2,7 +2,10 @@ namespace EventStoreCore;
 
 using EventStoreCore.Abstractions;
 
-internal sealed class DbSubscription
+/// <summary>
+/// Represents persisted subscription progress and operational state.
+/// </summary>
+public sealed class DbSubscription
 {
     /// <summary>
     /// The subscription's assembly-qualified type name.

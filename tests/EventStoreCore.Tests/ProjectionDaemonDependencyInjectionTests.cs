@@ -116,6 +116,7 @@ public class ProjectionDaemonDependencyInjectionTests
             c.AddProjection<TestDbContext, EventualProjection, EventualSnapshot>(ProjectionMode.Eventual, options =>
             {
                 options.Handles<EventualEvent>();
+                ((ProjectionOptions)options).Version(4);
             });
             c.AddProjectionDaemon<TestDbContext>(_ => Substitute.For<IDistributedLockProvider>());
         });
@@ -128,6 +129,7 @@ public class ProjectionDaemonDependencyInjectionTests
 
         var projection = Assert.Single(projections);
         Assert.Equal(ProjectionMode.Eventual, projection.Mode);
+        Assert.Equal(4, projection.Version);
         Assert.Equal(typeof(EventualProjection), projection.ProjectionType);
     }
 }

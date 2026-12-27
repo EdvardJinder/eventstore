@@ -101,5 +101,6 @@ public interface IEvent<out T> : IEvent, IEventEnvelope<T> where T : class
     /// </summary>
     new T Data { get; }
 
+    T IEventEnvelope<T>.Data => Data;
     object IEventEnvelope.Data => Data;
 }

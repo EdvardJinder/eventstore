@@ -10,7 +10,8 @@ namespace EventStoreCore.SDK;
 public static class EndpointClientExtensions
 {
     /// <summary>
-    /// Adds the projection admin client to the service collection for dependency injection.
+    /// Registers both <see cref="IEventStoreEndpointsClient"/> and <see cref="IEventStoreAdminClient"/>
+    /// with the same HTTP configuration and handler pipeline.
     /// </summary>
     /// <param name="services">The service collection.</param>
     /// <param name="configureClient">Configuration action for the HttpClient.</param>
@@ -21,10 +22,8 @@ public static class EndpointClientExtensions
     {
         return services
             .AddRefitClient<IEventStoreEndpointsClient>()
-            .ConfigureHttpClient(client =>
-            {
-                configureClient(client);
-            });
+            .ConfigureHttpClient(configureClient)
+            .AddTypedClient<IEventStoreAdminClient>(client => RestService.For<IEventStoreAdminClient>(client));
     }
 }
 

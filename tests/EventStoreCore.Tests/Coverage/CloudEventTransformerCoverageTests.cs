@@ -1,5 +1,6 @@
 using Azure.Messaging;
 using EventStoreCore;
+using EventStoreCore.Abstractions;
 using EventStoreCore.CloudEvents;
 using Microsoft.Extensions.Options;
 
@@ -40,7 +41,8 @@ public class CloudEventTransformerCoverageTests
     public void TryTransform_ReturnsTrue_WhenMappingExists()
     {
         var transformerOptions = new CloudEventTransformerOptions();
-        transformerOptions.MapEvent<SampleEvent>(e => new CloudEvent("source", "type", e.Data));
+        transformerOptions.MapEvent<SampleEvent>(
+            e => new CloudEvent("source", "type", e.Data), preserveCloudEventId: false);
         var options = Options.Create(transformerOptions);
         var transformer = new CloudEventTransformer(options);
 
@@ -67,14 +69,18 @@ public class CloudEventTransformerCoverageTests
         Assert.Equal(dbEvent.Version.ToString(), cloudEvent.ExtensionAttributes["streamversion"]);
     }
 
-    [Fact]
-    public void TryTransform_PreservesExplicitCloudEventIdWhenConfigured()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TryTransform_PreservesExplicitCloudEventIdWhenConfiguredOrUsingLegacyOverload(bool legacy)
     {
         const string customId = "custom-id";
         var transformerOptions = new CloudEventTransformerOptions();
-        transformerOptions.MapEvent<SampleEvent>(
-            e => new CloudEvent("source", "type", e.Data) { Id = customId },
-            preserveCloudEventId: true);
+        CloudEvent Map(IEvent<SampleEvent> e) => new("source", "type", e.Data) { Id = customId };
+        if (legacy)
+            transformerOptions.MapEvent<SampleEvent>(Map);
+        else
+            transformerOptions.MapEvent<SampleEvent>(Map, preserveCloudEventId: true);
         var transformer = new CloudEventTransformer(Options.Create(transformerOptions));
         var @event = new Event<SampleEvent>(new DbEvent
         {

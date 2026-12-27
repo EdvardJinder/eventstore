@@ -12,7 +12,7 @@ namespace EventStoreCore;
 /// EF Core-backed implementation of <see cref="IEventStore" />.
 /// </summary>
 /// <param name="db">The DbContext used for persistence.</param>
-internal sealed class DbContextEventStore(DbContext db) : IEventStore
+public sealed class DbContextEventStore(DbContext db) : IEventStore
 {
     private readonly SnapshotRegistry? _snapshots = ResolveSnapshotRegistry(db);
     private readonly EventTypeRegistry? _eventTypes = ResolveService<EventTypeRegistry>(db);

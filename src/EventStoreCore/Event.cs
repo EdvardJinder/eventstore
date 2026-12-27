@@ -7,12 +7,21 @@ namespace EventStoreCore;
 /// </summary>
 public class Event : IEvent
 {
-    internal Event(DbEvent dbEvent)
+    /// <summary>
+    /// Creates an event wrapper for a persisted event.
+    /// </summary>
+    /// <param name="dbEvent">The database event record.</param>
+    public Event(DbEvent dbEvent)
         : this(dbEvent, EventTypeResolver.ResolveEventType(dbEvent, null))
     {
     }
 
-    internal Event(DbEvent dbEvent, Type eventType)
+    /// <summary>
+    /// Creates an event wrapper for a persisted event using a resolved CLR type.
+    /// </summary>
+    /// <param name="dbEvent">The database event record.</param>
+    /// <param name="eventType">The resolved CLR type.</param>
+    public Event(DbEvent dbEvent, Type eventType)
         : this(dbEvent, eventType, Deserialize(
             dbEvent,
             eventType,
@@ -134,12 +143,21 @@ public class Event : IEvent
 /// <typeparam name="T">The event payload type.</typeparam>
 public class Event<T> : Event, IEvent<T> where T : class
 {
-    internal Event(DbEvent dbEvent) : base(dbEvent)
+    /// <summary>
+    /// Creates a typed event wrapper for a persisted event.
+    /// </summary>
+    /// <param name="dbEvent">The database event record.</param>
+    public Event(DbEvent dbEvent) : base(dbEvent)
     {
         Data = CastData(dbEvent, base.Data);
     }
 
-    internal Event(DbEvent dbEvent, Type eventType) : base(dbEvent, eventType)
+    /// <summary>
+    /// Creates a typed event wrapper using a resolved CLR type.
+    /// </summary>
+    /// <param name="dbEvent">The database event record.</param>
+    /// <param name="eventType">The resolved CLR type.</param>
+    public Event(DbEvent dbEvent, Type eventType) : base(dbEvent, eventType)
     {
         Data = CastData(dbEvent, base.Data);
     }
