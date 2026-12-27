@@ -97,9 +97,13 @@ whole batch before checking the stream version. Both paths return the
 original result with `WasAlreadyCommitted = true`.
 
 If concurrent writers both reach `SaveChanges`, inline handlers can run in
-both contexts. The losing append rolls back its tracked changes on a stream
-write conflict so a later save cannot persist a second reaction. Changes
-already pending when the caller started the append are preserved.
+both contexts. An inline insert keyed by event ID can hit a unique constraint
+before the stream write. The store checks the entire committed batch against
+the caller's IDs before returning `WasAlreadyCommitted = true`. The losing
+append discards its tracked changes so a later save cannot persist a second
+reaction. Changes already pending when the caller started the append are
+preserved. An unrelated key collision with no matching IDs or competing
+stream write still raises the original `DbUpdateException`.
 
 Reusing an event ID for a different request throws
 `EventStoreIdempotencyConflictException`. A different writer racing for the
