@@ -12,14 +12,20 @@ public sealed class InlineAppendRetryTests(PostgresFixture postgres, SqlServerFi
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     [Theory]
-    [InlineData("sqlite")]
-    [InlineData("postgres")]
-    [InlineData("sqlserver")]
-    public async Task Recovered_append_does_not_save_a_second_reaction_on_the_next_save(string provider)
+    [InlineData("sqlite", false)]
+    [InlineData("postgres", false)]
+    [InlineData("sqlserver", false)]
+    [InlineData("sqlite", true)]
+    [InlineData("postgres", true)]
+    [InlineData("sqlserver", true)]
+    [InlineData("postgres", true, 1)]
+    [InlineData("sqlserver", true, 1)]
+    public async Task Recovered_append_does_not_save_a_second_reaction_on_the_next_save(
+        string provider, bool keyByEventId, int? maxBatchSize = null)
     {
         await using var connection = new SqliteConnection("Data Source=:memory:");
         var beforeSave = new BeforeSave();
-        await using var services = CreateServices(provider, connection, beforeSave);
+        await using var services = CreateServices(provider, connection, beforeSave, maxBatchSize);
         await using var first = services.CreateAsyncScope();
         await using var second = services.CreateAsyncScope();
         var winner = first.ServiceProvider.GetRequiredService<Orders>();
@@ -29,7 +35,7 @@ public sealed class InlineAppendRetryTests(PostgresFixture postgres, SqlServerFi
 
         var eventId = Guid.NewGuid();
         var op = new AppendOperation(Guid.NewGuid(), ExpectedVersion.NoStream,
-            [new Processed("review").WithEventId(eventId)]);
+            [new Processed("review", keyByEventId).WithEventId(eventId)]);
         var unrelated = new Reaction();
         retry.Add(unrelated);
 
@@ -38,22 +44,129 @@ public sealed class InlineAppendRetryTests(PostgresFixture postgres, SqlServerFi
         var recovered = await retry.Streams.AppendAsync(op, Token);
 
         Assert.True(recovered.WasAlreadyCommitted);
-        Assert.Equal(beforeSave.Committed!.Events, recovered.Events);
+        Assert.False(beforeSave.Committed!.WasAlreadyCommitted);
+        Assert.Equal(beforeSave.Committed.PreviousVersion, recovered.PreviousVersion);
+        Assert.Equal(beforeSave.Committed.CurrentVersion, recovered.CurrentVersion);
+        Assert.Equal(beforeSave.Committed.Events, recovered.Events);
         Assert.Equal(1, second.ServiceProvider.GetRequiredService<Handler>().Calls);
         Assert.Equal(EntityState.Added, retry.Entry(unrelated).State);
+        Assert.Same(unrelated, Assert.Single(retry.ChangeTracker.Entries(),
+            e => e.State != EntityState.Unchanged).Entity);
         Assert.Equal(1, await winner.Reactions.CountAsync(x => x.EventId == eventId, Token));
         await retry.SaveChangesAsync(Token);
 
+        Assert.False(retry.ChangeTracker.HasChanges());
+        Assert.Equal(1, second.ServiceProvider.GetRequiredService<Handler>().Calls);
         Assert.Equal(1, await winner.Reactions.CountAsync(x => x.EventId == eventId, Token));
         Assert.True(await winner.Reactions.AnyAsync(x => x.Id == unrelated.Id, Token));
         Assert.Equal(1, await winner.Set<DbEvent>().CountAsync(x => x.EventId == eventId, Token));
     }
 
     [Theory]
-    [InlineData("retry")]
-    [InlineData("different-id")]
-    [InlineData("different-payload")]
-    public async Task Losing_append_reverts_handler_edits_and_preserves_caller_changes(string scenario)
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Inline_key_collision_requires_the_entire_committed_batch_to_match(bool partialOverlap)
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync(Token);
+        var beforeSave = new BeforeSave();
+        await using var services = CreateServices("sqlite", connection, beforeSave);
+        await using var first = services.CreateAsyncScope();
+        await using var second = services.CreateAsyncScope();
+        var winner = first.ServiceProvider.GetRequiredService<Orders>();
+        var retry = second.ServiceProvider.GetRequiredService<Orders>();
+        await winner.Database.EnsureCreatedAsync(Token);
+
+        var streamId = Guid.NewGuid();
+        var firstEvent = new Processed("first", true).WithEventId(Guid.NewGuid());
+        var secondId = Guid.NewGuid();
+        var committed = new AppendOperation(streamId, ExpectedVersion.NoStream,
+            [firstEvent, new Processed("second", true).WithEventId(secondId)]);
+        var conflicting = new AppendOperation(streamId, ExpectedVersion.NoStream,
+            [firstEvent, new Processed("changed", true).WithEventId(partialOverlap ? Guid.NewGuid() : secondId)]);
+        beforeSave.Once = () => winner.Streams.AppendAsync(committed, Token);
+
+        var conflict = await Assert.ThrowsAsync<EventStoreIdempotencyConflictException>(
+            () => retry.Streams.AppendAsync(conflicting, Token));
+
+        var failure = Assert.IsType<DbUpdateException>(conflict.InnerException);
+        Assert.IsType<Reaction>(Assert.Single(failure.Entries).Entity);
+        Assert.False(retry.ChangeTracker.HasChanges());
+        Assert.Equal(0, await retry.SaveChangesAsync(Token));
+        Assert.Equal(2, await winner.Reactions.CountAsync(Token));
+        Assert.Equal(2, await winner.Set<DbEvent>().CountAsync(Token));
+    }
+
+    [Theory]
+    [InlineData("sqlite", false)]
+    [InlineData("postgres", false)]
+    [InlineData("sqlserver", false)]
+    [InlineData("sqlite", true)]
+    [InlineData("postgres", true)]
+    [InlineData("sqlserver", true)]
+    public async Task Unrelated_inline_key_collision_propagates_the_database_error(
+        string provider, bool existingStream)
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        if (provider == "sqlite") await connection.OpenAsync(Token);
+        await using var services = CreateServices(provider, connection, new BeforeSave());
+        await using var scope = services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<Orders>();
+        await db.Database.EnsureCreatedAsync(Token);
+        var id = Guid.NewGuid();
+        var existing = new Reaction { Id = id };
+        db.Add(existing);
+        await db.SaveChangesAsync(Token);
+        db.Entry(existing).State = EntityState.Detached;
+        var streamId = Guid.NewGuid();
+        if (existingStream)
+        {
+            await db.Streams.AppendAsync(streamId, ExpectedVersion.NoStream, [new Processed("seed")], Token);
+        }
+        var unrelated = new Reaction();
+        db.Add(unrelated);
+        var op = new AppendOperation(streamId, existingStream ? ExpectedVersion.Exact(1) : ExpectedVersion.NoStream,
+            [new Processed("review", true).WithEventId(id)]);
+
+        var error = await Assert.ThrowsAsync<DbUpdateException>(() => db.Streams.AppendAsync(op, Token));
+
+        Assert.Contains(error.Entries, e => e.Entity is Reaction);
+        Assert.Equal(EntityState.Added, db.Entry(unrelated).State);
+        Assert.Equal(1, await db.SaveChangesAsync(Token));
+        Assert.False(await db.Set<DbEvent>().AnyAsync(e => e.EventId == id, Token));
+    }
+
+    [Fact]
+    public async Task Sqlite_not_null_failure_is_not_hidden_by_a_concurrent_commit()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync(Token);
+        var beforeSave = new BeforeSave();
+        await using var services = CreateServices("sqlite", connection, beforeSave);
+        await using var first = services.CreateAsyncScope();
+        await using var second = services.CreateAsyncScope();
+        var winner = first.ServiceProvider.GetRequiredService<Orders>();
+        var retry = second.ServiceProvider.GetRequiredService<Orders>();
+        await winner.Database.EnsureCreatedAsync(Token);
+
+        var op = new AppendOperation(Guid.NewGuid(), ExpectedVersion.NoStream,
+            [new Processed("review").WithEventId(Guid.NewGuid())]);
+        beforeSave.Once = () => winner.Streams.AppendAsync(op, Token);
+        second.ServiceProvider.GetRequiredService<Handler>().OnHandle = () =>
+            retry.Add(new Reaction { Value = null! });
+
+        var error = await Assert.ThrowsAsync<DbUpdateException>(() => retry.Streams.AppendAsync(op, Token));
+        Assert.Equal(1299, Assert.IsType<SqliteException>(error.InnerException).SqliteExtendedErrorCode);
+    }
+
+    [Theory]
+    [InlineData("retry", false)]
+    [InlineData("retry", true)]
+    [InlineData("different-id", false)]
+    [InlineData("different-payload", false)]
+    [InlineData("different-payload", true)]
+    public async Task Losing_append_reverts_handler_edits_and_preserves_caller_changes(
+        string scenario, bool keyByEventId)
     {
         await using var connection = new SqliteConnection("Data Source=:memory:");
         var beforeSave = new BeforeSave();
@@ -82,9 +195,9 @@ public sealed class InlineAppendRetryTests(PostgresFixture postgres, SqlServerFi
         var id = Guid.NewGuid();
         var streamId = Guid.NewGuid();
         var op = new AppendOperation(streamId, ExpectedVersion.NoStream,
-            [new Processed("review").WithEventId(id)]);
+            [new Processed("review", keyByEventId).WithEventId(id)]);
         var competitor = new AppendOperation(streamId, ExpectedVersion.NoStream,
-            [new Processed(scenario == "different-payload" ? "other" : "review")
+            [new Processed(scenario == "different-payload" ? "other" : "review", keyByEventId)
                 .WithEventId(scenario == "different-id" ? Guid.NewGuid() : id)]);
         beforeSave.Once = () => winner.Streams.AppendAsync(op, Token);
         Task<AppendResult> Append() => retry.Streams.AppendAsync(competitor, Token);
@@ -109,7 +222,8 @@ public sealed class InlineAppendRetryTests(PostgresFixture postgres, SqlServerFi
         Assert.Contains(rows, r => r.Id == removed.Id);
     }
 
-    private ServiceProvider CreateServices(string provider, SqliteConnection connection, BeforeSave beforeSave)
+    private ServiceProvider CreateServices(
+        string provider, SqliteConnection connection, BeforeSave beforeSave, int? maxBatchSize = null)
     {
         var services = new ServiceCollection();
         services.AddDbContext<Orders>(options =>
@@ -117,8 +231,18 @@ public sealed class InlineAppendRetryTests(PostgresFixture postgres, SqlServerFi
             switch (provider)
             {
                 case "sqlite": options.UseSqlite(connection); break;
-                case "postgres": options.UseNpgsql(postgres.ConnectionString); break;
-                case "sqlserver": options.UseSqlServer(sqlServer.ConnectionString); break;
+                case "postgres":
+                    options.UseNpgsql(postgres.ConnectionString, o =>
+                    {
+                        if (maxBatchSize is int size) o.MaxBatchSize(size);
+                    });
+                    break;
+                case "sqlserver":
+                    options.UseSqlServer(sqlServer.ConnectionString, o =>
+                    {
+                        if (maxBatchSize is int size) o.MaxBatchSize(size);
+                    });
+                    break;
                 default: throw new ArgumentOutOfRangeException(nameof(provider));
             }
             options.AddInterceptors(beforeSave);
@@ -154,7 +278,8 @@ public sealed class InlineAppendRetryTests(PostgresFixture postgres, SqlServerFi
             if (Database.IsSqlite()) Sqlite.ModelBuilderExtensions.UseEventStore(builder);
             else if (Database.IsNpgsql()) Postgres.ModelBuilderExtensions.UseEventStore(builder);
             else SqlServer.ModelBuilderExtensions.UseEventStore(builder);
-            builder.Entity<Reaction>();
+            // EF orders independent inserts by table name. Make the reaction fail before the stream.
+            builder.Entity<Reaction>().ToTable("ApprovalReceipts");
         }
     }
 
@@ -165,7 +290,7 @@ public sealed class InlineAppendRetryTests(PostgresFixture postgres, SqlServerFi
         public string Value { get; set; } = "original";
     }
 
-    private sealed record Processed(string Value);
+    private sealed record Processed(string Value, bool KeyByEventId = false);
 
     private sealed class Handler(Orders db) : IInlineEventHandler<Processed>
     {
@@ -175,7 +300,11 @@ public sealed class InlineAppendRetryTests(PostgresFixture postgres, SqlServerFi
         public Task Handle(IEventEnvelope<Processed> envelope, CancellationToken ct)
         {
             Calls++;
-            db.Add(new Reaction { EventId = envelope.Id });
+            db.Add(new Reaction
+            {
+                Id = envelope.Data.KeyByEventId ? envelope.Id : Guid.NewGuid(),
+                EventId = envelope.Id
+            });
             OnHandle?.Invoke();
             return Task.CompletedTask;
         }

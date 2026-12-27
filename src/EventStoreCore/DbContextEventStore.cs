@@ -337,8 +337,11 @@ internal sealed class DbContextEventStore(DbContext db) : IEventStore
                 wasAlreadyCommitted: false,
                 expectedEventCount: eventList.Length);
         }
-        catch (DbUpdateException ex) when (IsEventStoreWriteConflict(ex))
+        catch (DbUpdateException ex) when (
+            IsUniqueConstraintViolation(ex) && (hasCallerEventIds || IncludesEventStoreWrite(ex)))
         {
+            // An inline row keyed by event ID can collide before EF writes the stream.
+            // Recheck the entire committed batch even when EF reports only that row.
             DiscardConflictingAppend(pendingChanges);
 
             eventRetry = await ResolveRetryAsync(ex);
@@ -347,7 +350,19 @@ internal sealed class DbContextEventStore(DbContext db) : IEventStore
                 return eventRetry;
             }
 
+            if (!IncludesEventStoreWrite(ex))
+            {
+                throw;
+            }
+
+            // EF can report a whole batch for a single failed inline insert. Without
+            // a competing stream write, preserve the original constraint error.
             var actualVersion = await GetActualVersionAsync(streamType, streamId, tenantId, cancellationToken);
+            long? observedVersion = header is null ? null : previousVersion;
+            if (actualVersion == observedVersion)
+            {
+                throw;
+            }
 
             throw CreateConcurrencyException(
                 streamType,
@@ -820,12 +835,8 @@ internal sealed class DbContextEventStore(DbContext db) : IEventStore
         }
     }
 
-    private static bool IsEventStoreWriteConflict(DbUpdateException exception)
-    {
-        return exception.Entries.Any(
-                entry => entry.Entity is DbEvent or DbStream or DbSnapshot)
-            && IsUniqueConstraintViolation(exception);
-    }
+    private static bool IncludesEventStoreWrite(DbUpdateException exception) =>
+        exception.Entries.Any(entry => entry.Entity is DbEvent or DbStream or DbSnapshot);
 
     private async Task<long?> GetActualVersionAsync(string streamType, Guid streamId, Guid tenantId, CancellationToken cancellationToken)
     {
@@ -948,7 +959,9 @@ internal sealed class DbContextEventStore(DbContext db) : IEventStore
                 return true;
             }
 
-            if (GetIntProperty(current, "SqliteErrorCode") == 19)
+            // SQLite code 19 also includes NOT NULL, CHECK and foreign key failures.
+            // Only PRIMARYKEY, UNIQUE and ROWID represent duplicate keys.
+            if (GetIntProperty(current, "SqliteExtendedErrorCode") is 1555 or 2067 or 2579)
             {
                 return true;
             }
