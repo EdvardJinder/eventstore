@@ -242,7 +242,7 @@ internal sealed class DbContextEventStore(DbContext db) : IEventStore
             .OfType<EventToAppend>()
             .Any(append => append.EventId.HasValue);
         var preparedEvents = hasCallerEventIds ? PrepareEvents(eventList) : [];
-        var suppliedIds = hasCallerEventIds ? ValidateEventIds(preparedEvents) : null;
+        var suppliedIds = hasCallerEventIds ? ValidateEventIds(preparedEvents) : [];
 
         var pendingChanges = CapturePendingChanges();
         ValidateNoPendingTargetChanges(
@@ -253,7 +253,7 @@ internal sealed class DbContextEventStore(DbContext db) : IEventStore
 
         Task<AppendResult?> ResolveRetryAsync(Exception? conflict = null) =>
             TryResolveEventIdRetryAsync(
-                streamType, streamId, tenantId, expectedVersion, preparedEvents, cancellationToken, conflict);
+                streamType, streamId, tenantId, expectedVersion, preparedEvents, suppliedIds, cancellationToken, conflict);
 
         var eventRetry = await ResolveRetryAsync();
         if (eventRetry is not null)
@@ -261,15 +261,19 @@ internal sealed class DbContextEventStore(DbContext db) : IEventStore
             return eventRetry;
         }
 
-        var stream = await db.Set<DbStream>()
-            .Where(x => x.TenantId == tenantId && x.StreamType == streamType)
-            .Include(x => x.Events)
-            .FirstOrDefaultAsync(x => x.Id == streamId, cancellationToken);
-
         // A writer may have committed between the ID lookup and the stream read.
-        // Verify the entire batch before checking the version or tracking duplicate IDs.
-        if (suppliedIds is not null && stream is not null
-            && stream.Events.Any(e => suppliedIds.Contains(e.EventId)))
+        // Check the global ID index in the same query as the version, without scanning the stream.
+        var header = await db.Set<DbStream>()
+            .AsTracking()
+            .Where(s => s.TenantId == tenantId && s.StreamType == streamType && s.Id == streamId)
+            .Select(s => new
+            {
+                Stream = s,
+                HasOverlap = suppliedIds.Length > 0 && db.Set<DbEvent>().Any(e => suppliedIds.Contains(e.EventId))
+            })
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (header?.HasOverlap == true)
         {
             eventRetry = await ResolveRetryAsync();
             if (eventRetry is not null)
@@ -278,6 +282,7 @@ internal sealed class DbContextEventStore(DbContext db) : IEventStore
             }
         }
 
+        var stream = header?.Stream;
         stream = expectedVersion.Mode switch
         {
             ExpectedVersionMode.Any => stream ?? CreateStream(streamType, streamId, tenantId),
@@ -307,6 +312,11 @@ internal sealed class DbContextEventStore(DbContext db) : IEventStore
                 $"Append expected stream version {expectedVersion.Version}, but observed {(stream is null ? "no stream" : stream.CurrentVersion.ToString())}."),
             _ => throw new InvalidOperationException($"Unsupported expected-version mode: {expectedVersion.Mode}")
         };
+
+        if (stream.CurrentVersion > 0 && _snapshots?.HasRegistrations == true)
+        {
+            await _snapshots.LoadReplayTailAsync(db, stream, eventList.Length, cancellationToken);
+        }
 
         var previousVersion = stream.CurrentVersion;
         new DbContextStream(stream, db).Append(eventList);
@@ -606,7 +616,7 @@ internal sealed class DbContextEventStore(DbContext db) : IEventStore
         }).ToArray();
     }
 
-    private static HashSet<Guid> ValidateEventIds(PreparedEvent[] events)
+    private static Guid[] ValidateEventIds(PreparedEvent[] events)
     {
         if (events.Any(@event => @event.EventId.HasValue)
             && events.Any(@event => !@event.EventId.HasValue))
@@ -632,7 +642,7 @@ internal sealed class DbContextEventStore(DbContext db) : IEventStore
             }
         }
 
-        return eventIds;
+        return eventIds.ToArray();
     }
 
     private async Task<AppendResult?> TryResolveEventIdRetryAsync(
@@ -641,13 +651,10 @@ internal sealed class DbContextEventStore(DbContext db) : IEventStore
         Guid tenantId,
         ExpectedVersion expectedVersion,
         IReadOnlyList<PreparedEvent> preparedEvents,
+        Guid[] suppliedIds,
         CancellationToken cancellationToken,
         Exception? innerException = null)
     {
-        var suppliedIds = preparedEvents
-            .Where(@event => @event.EventId.HasValue)
-            .Select(@event => @event.EventId!.Value)
-            .ToArray();
         if (suppliedIds.Length == 0)
         {
             return null;

@@ -122,6 +122,31 @@ public sealed class SqliteProviderTests
     }
 
     [Fact]
+    public async Task CompactAppend_TracksOnlyTheNewEventOnSqlite()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync(ct);
+        var options = new DbContextOptionsBuilder<SqliteEventStoreContext>()
+            .UseSqlite(connection)
+            .Options;
+        await using var context = new SqliteEventStoreContext(options);
+        await context.Database.EnsureCreatedAsync(ct);
+        var streamId = Guid.NewGuid();
+        context.Streams.StartStream(streamId, events: [new SampleEvent("first"), new SampleEvent("second")]);
+        await context.SaveChangesAsync(ct);
+        context.ChangeTracker.Clear();
+
+        var operation = new AppendOperation(streamId, ExpectedVersion.Exact(2),
+            [new SampleEvent("third").WithEventId(Guid.NewGuid())]);
+        var result = await context.Streams.AppendAsync(operation, ct);
+
+        Assert.Equal(3, Assert.Single(result.Events).StreamVersion);
+        Assert.Equal(3, Assert.Single(context.ChangeTracker.Entries<DbEvent>()).Entity.Version);
+        Assert.Equal(3, await context.Set<DbEvent>().CountAsync(ct));
+    }
+
+    [Fact]
     public async Task Sqlite_recovers_exact_caller_event_id_retries()
     {
         await using var connection = new SqliteConnection("Data Source=:memory:");

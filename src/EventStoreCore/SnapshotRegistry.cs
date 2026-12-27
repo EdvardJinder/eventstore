@@ -33,6 +33,36 @@ internal sealed class SnapshotRegistry
     public SnapshotRegistration? GetForState(string streamType, Type stateType)
         => _registrations.FirstOrDefault(r => r.StreamType == streamType && r.StateType == stateType);
 
+    public async Task LoadReplayTailAsync(
+        DbContext db,
+        DbStream stream,
+        int eventCount,
+        CancellationToken cancellationToken)
+    {
+        var previousVersion = stream.CurrentVersion;
+        var replayAfter = previousVersion;
+        foreach (var registration in GetForStreamType(stream.StreamType))
+        {
+            if (!registration.ShouldSnapshot(previousVersion, previousVersion + eventCount))
+            {
+                continue;
+            }
+
+            var snapshot = await db.Set<DbSnapshot>().FindAsync(
+                [stream.Id, stream.StreamType, stream.TenantId, registration.StateTypeName], cancellationToken);
+            var compatible = registration.GetCompatibleSnapshot(snapshot);
+            replayAfter = Math.Min(replayAfter, compatible?.Version ?? 0);
+        }
+
+        if (replayAfter < previousVersion)
+        {
+            // Share one tracked tail across all due states. SaveSnapshot applies each state's own cutoff.
+            await db.Entry(stream).Collection(s => s.Events).Query()
+                .Where(e => e.Version > replayAfter && e.Version <= previousVersion)
+                .LoadAsync(cancellationToken);
+        }
+    }
+
     public void SaveSnapshots(DbContext db, DbStream stream, long previousVersion)
     {
         foreach (var registration in GetForStreamType(stream.StreamType))
@@ -63,17 +93,6 @@ internal sealed class SnapshotRegistry
                 && x.StreamType == streamType
                 && x.TenantId == tenantId
                 && x.StateType == registration.StateTypeName);
-        if (snapshot is null || snapshot.SchemaVersion == registration.SchemaVersion)
-        {
-            return snapshot;
-        }
-
-        if (registration.MismatchBehavior == SnapshotSchemaMismatchBehavior.Rebuild)
-        {
-            return null;
-        }
-
-        throw new InvalidOperationException(
-            $"Snapshot schema version {snapshot.SchemaVersion} for '{registration.StateTypeName}' does not match configured version {registration.SchemaVersion}.");
+        return registration.GetCompatibleSnapshot(snapshot);
     }
 }

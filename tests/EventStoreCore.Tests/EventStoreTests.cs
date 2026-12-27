@@ -90,7 +90,8 @@ public class EventStoreTests(EventStoreFixture eventStoreFixture)
         return stream.CurrentVersion;
     }
 
-    private ServiceProvider CreateSnapshotProvider()
+    private ServiceProvider CreateSnapshotProvider(
+        SnapshotSchemaMismatchBehavior onMismatch = SnapshotSchemaMismatchBehavior.Rebuild)
     {
         var services = new ServiceCollection();
         services.AddDbContext<EventStoreFixture.EventStoreDbContext>(options => options.UseNpgsql(eventStoreFixture.ConnectionString));
@@ -99,7 +100,11 @@ public class EventStoreTests(EventStoreFixture eventStoreFixture)
             c.ExistingDbContext<EventStoreFixture.EventStoreDbContext>();
             c.UseSnapshots(snapshots =>
             {
-                snapshots.For<SnapshotState>("orders", o => o.Interval = 2);
+                snapshots.For<SnapshotState>("orders", o =>
+                {
+                    o.Interval = 2;
+                    o.OnSchemaMismatch = onMismatch;
+                });
                 snapshots.For<SnapshotNameLengthState>("orders", o => o.Interval = 3);
             });
         });
@@ -289,6 +294,81 @@ public class EventStoreTests(EventStoreFixture eventStoreFixture)
             Assert.Equal(typeof(SnapshotState).FullName, snapshot.StateType);
             Assert.Equal(2, snapshot.Version);
         }
+    }
+
+    [Fact]
+    public async Task CompactAppend_LoadsOnlyHistoryNeededByDueSnapshots()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var provider = CreateSnapshotProvider();
+        using var scope = provider.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<EventStoreFixture.EventStoreDbContext>();
+        await RecreateAsync(db);
+        var id = Guid.NewGuid();
+
+        // The two states snapshot every two and three events respectively.
+        for (var version = 1; version <= 6; version++)
+        {
+            db.ChangeTracker.Clear();
+            var operation = new AppendOperation(id,
+                version == 1 ? ExpectedVersion.NoStream : ExpectedVersion.Exact(version - 1),
+                [new TestEvent { Name = $"order-{version}" }]) { StreamType = "orders" };
+            var result = await db.Streams.AppendAsync(operation, ct);
+            Assert.Equal(version, Assert.Single(result.Events).StreamVersion);
+            if (version == 5)
+            {
+                Assert.Equal(5, Assert.Single(db.ChangeTracker.Entries<DbEvent>()).Entity.Version);
+            }
+        }
+
+        // At version six, the last snapshots were at four and three.
+        Assert.Equal([4L, 5L, 6L], db.ChangeTracker.Entries<DbEvent>().Select(e => e.Entity.Version).Order());
+        db.ChangeTracker.Clear();
+        var names = await db.Streams.FetchForReadingAsync<SnapshotState>("orders", id, ct);
+        var lengths = await db.Streams.FetchForReadingAsync<SnapshotNameLengthState>("orders", id, ct);
+        Assert.NotNull(names);
+        Assert.NotNull(lengths);
+        Assert.Empty(names.Events);
+        Assert.Empty(lengths.Events);
+        Assert.Equal(6, names.State.ApplyCount);
+        Assert.Equal("order-6", names.State.Name);
+        Assert.Equal(6, lengths.State.ApplyCount);
+        Assert.Equal("order-6".Length, lengths.State.NameLength);
+    }
+
+    [Fact]
+    public async Task CompactAppend_RebuildsIncompatibleSnapshotFromHistory()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var provider = CreateSnapshotProvider();
+        using var scope = provider.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<EventStoreFixture.EventStoreDbContext>();
+        await RecreateAsync(db);
+        var id = Guid.NewGuid();
+        await db.Streams.AppendAsync(new AppendOperation(id, ExpectedVersion.NoStream,
+            Enumerable.Range(1, 6).Select(i => new TestEvent { Name = i.ToString() })) { StreamType = "orders" }, ct);
+        db.ChangeTracker.Clear();
+        await db.Set<DbSnapshot>().Where(s => s.StateType == typeof(SnapshotState).FullName)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.SchemaVersion, 2), ct);
+
+        var operation = new AppendOperation(id, ExpectedVersion.Exact(6),
+            [new TestEvent { Name = "seven" }, new TestEvent { Name = "eight" }]) { StreamType = "orders" };
+        using (var strict = CreateSnapshotProvider(SnapshotSchemaMismatchBehavior.Throw))
+        using (var strictScope = strict.CreateScope())
+        {
+            var strictDb = strictScope.ServiceProvider.GetRequiredService<EventStoreFixture.EventStoreDbContext>();
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => strictDb.Streams.AppendAsync(operation, ct));
+            Assert.Contains("Snapshot schema version", error.Message);
+            Assert.Empty(strictDb.ChangeTracker.Entries<DbEvent>());
+            Assert.False(strictDb.ChangeTracker.HasChanges());
+        }
+
+        await db.Streams.AppendAsync(operation, ct);
+        var rebuilt = await db.Streams.FetchForReadingAsync<SnapshotState>("orders", id, ct);
+        Assert.NotNull(rebuilt);
+        Assert.Empty(rebuilt.Events);
+        Assert.Equal(8, rebuilt.State.ApplyCount);
+        Assert.Equal("eight", rebuilt.State.Name);
     }
 
     [Fact]

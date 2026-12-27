@@ -36,6 +36,22 @@ internal abstract class SnapshotRegistration
     public bool ShouldSnapshot(long previousVersion, long currentVersion)
         => previousVersion / Interval < currentVersion / Interval;
 
+    public DbSnapshot? GetCompatibleSnapshot(DbSnapshot? snapshot)
+    {
+        if (snapshot is null || snapshot.SchemaVersion == SchemaVersion)
+        {
+            return snapshot;
+        }
+
+        if (MismatchBehavior == SnapshotSchemaMismatchBehavior.Rebuild)
+        {
+            return null;
+        }
+
+        throw new InvalidOperationException(
+            $"Snapshot schema version {snapshot.SchemaVersion} for '{StateTypeName}' does not match configured version {SchemaVersion}.");
+    }
+
     public abstract void SaveSnapshot(
         DbContext db,
         DbStream stream,
@@ -65,16 +81,10 @@ internal sealed class SnapshotRegistration<TState> : SnapshotRegistration
             stream.TenantId,
             StateTypeName);
 
-        var schemaMatches = snapshot is null || snapshot.SchemaVersion == SchemaVersion;
-        if (!schemaMatches && MismatchBehavior == SnapshotSchemaMismatchBehavior.Throw)
-        {
-            throw new InvalidOperationException(
-                $"Snapshot schema version {snapshot!.SchemaVersion} for '{StateTypeName}' does not match configured version {SchemaVersion}.");
-        }
-
-        var snapshotVersion = schemaMatches ? snapshot?.Version ?? 0 : 0;
-        var snapshotState = snapshot is not null && schemaMatches
-            ? Deserialize(snapshot, serializer)
+        var compatible = GetCompatibleSnapshot(snapshot);
+        var snapshotVersion = compatible?.Version ?? 0;
+        var snapshotState = compatible is not null
+            ? Deserialize(compatible, serializer)
             : default;
         var tailStream = new DbStream
         {
