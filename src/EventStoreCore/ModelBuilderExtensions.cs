@@ -1,11 +1,17 @@
 using EventStoreCore.Abstractions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
 namespace EventStoreCore;
 
 internal static class ModelBuilderExtensions
 {
     internal static void ConfigureEventStoreModel(ModelBuilder modelBuilder)
+        => ConfigureEventStoreModel(modelBuilder, entity => entity.HasIndex(e => new { e.TypeName, e.Sequence }));
+
+    internal static void ConfigureEventStoreModel(
+        ModelBuilder modelBuilder,
+        Action<EntityTypeBuilder<DbEvent>> configureEventTypeIndex)
     {
         modelBuilder.Entity<DbStream>(entity =>
         {
@@ -105,7 +111,7 @@ internal static class ModelBuilderExtensions
 
             entity.HasIndex(e => new { e.StreamType, e.Sequence });
 
-            entity.HasIndex(e => new { e.TypeName, e.Sequence });
+            configureEventTypeIndex(entity);
 
             entity.HasIndex(e => new { e.TenantId, e.StreamId, e.StreamType });
 
