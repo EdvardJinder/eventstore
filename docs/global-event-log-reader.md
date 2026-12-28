@@ -65,8 +65,12 @@ Applications own EF Core migrations. Existing databases should add:
 - a unique index on `(StreamId, StreamType, TenantId, Version)`;
 - an index on `(TenantId, Sequence)`;
 - an index on `(StreamType, Sequence)`;
-- an index on `(TypeName, Sequence)` for PostgreSQL and SQLite, or
-  `(Sequence) INCLUDE (TypeName)` for SQL Server.
+- a hash index on `TypeName` for PostgreSQL, an index on `(TypeName, Sequence)`
+  for SQLite, or `(Sequence) INCLUDE (TypeName)` for SQL Server.
+
+On [PostgreSQL](../src/EventStoreCore.Postgres/README.md#upgrading-event-names),
+`Events.TypeName` stays `text`. The hash index supports equality filters on long
+names. The reader still orders matches by `Sequence` and uses it as the cursor.
 
 On [SQL Server](../src/EventStoreCore.SqlServer/README.md#upgrading-event-names),
 `Events.TypeName` stays `nvarchar(max)`. The database can seek by sequence and

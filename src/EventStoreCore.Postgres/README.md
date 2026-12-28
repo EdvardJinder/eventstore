@@ -44,9 +44,9 @@ calling `UseEventStore()`.
   `(StreamId, StreamType, TenantId, Version)` index.
 - `EventId` is a generated or caller-supplied GUID with a global uniqueness
   constraint; consumers must not rely on GUID ordering.
-- Global event-log reads use the generated `Events.Sequence` primary key plus
-  filtered sequence indexes for tenant, logical stream type, and logical event
-  type.
+- Global event-log reads use the generated `Events.Sequence` primary key and
+  indexes on `(TenantId, Sequence)` and `(StreamType, Sequence)`. A hash index
+  on `Events.TypeName` supports equality filters on logical event names.
 - Registered event-store and entity-outbox writers acquire a PostgreSQL
   transaction-scoped advisory lock before generated sequence allocation and
   hold it through commit. This makes sequence checkpoints gap-safe; rollbacks
@@ -69,3 +69,26 @@ short and replay or rebuild consumers whose old checkpoints may already have
 skipped an event. A direct SQL writer participates by calling
 `pg_advisory_xact_lock(1163281236, 1397048149)` in its transaction before the
 first insert into `Events` or `OutboxMessages`.
+
+## Upgrading event names
+
+Keep `Events.TypeName` as `text`. A B-tree on `(TypeName, Sequence)` can exceed
+PostgreSQL's index entry size limit when migrating existing names or writing
+new ones. The limit depends on the encoded size and compression of each entry.
+
+- From 1.0.1, generate an application migration that creates the index with
+  `CREATE INDEX "IX_Events_TypeName" ON "Events" USING hash ("TypeName")`.
+  Keep historical names intact.
+- If an unapplied beta migration creates `IX_Events_TypeName_Sequence`,
+  regenerate or correct it before applying it. A later migration cannot prevent
+  that step from failing.
+- If the beta index already exists, generate a migration to drop it and create
+  the hash index. Test any downgrade that would recreate the B-tree against
+  all names written since the upgrade.
+
+PostgreSQL checks the full name for equality. The
+[hash index](https://www.postgresql.org/docs/17/hash-index.html) does not
+provide sequence order. For frequent event types, PostgreSQL may scan the
+sequence range instead. Check query plans with a representative distribution
+of names. This change applies only to the event log. The optional entity
+outbox has a separate index.

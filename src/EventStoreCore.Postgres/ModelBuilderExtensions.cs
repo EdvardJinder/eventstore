@@ -11,10 +11,16 @@ public static class ModelBuilderExtensions
     /// <summary>
     /// Configures the event store schema using Postgres column types and commit-order lock metadata.
     /// </summary>
+    /// <remarks>
+    /// PostgreSQL indexes logical event names with a hash index for equality filters.
+    /// The full name remains in <c>Events.TypeName</c> and <c>Sequence</c> defines the read order.
+    /// </remarks>
     /// <param name="modelBuilder">The model builder.</param>
     public static void UseEventStore(this ModelBuilder modelBuilder)
     {
-        global::EventStoreCore.ModelBuilderExtensions.ConfigureEventStoreModel(modelBuilder);
+        // A B-tree entry containing the full name can exceed PostgreSQL's index row size limit.
+        global::EventStoreCore.ModelBuilderExtensions.ConfigureEventStoreModel(modelBuilder,
+            entity => entity.HasIndex(e => e.TypeName).HasMethod("hash"));
         ConfigureCommitOrderedSequences(modelBuilder, includesEvents: true, includesOutbox: false);
 
         modelBuilder.Entity<DbEvent>(entity =>
