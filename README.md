@@ -922,6 +922,11 @@ AppendResult result = await eventStore.AppendAsync(operation, ct);
 committed event ID, stream version, and global sequence. `WasAlreadyCommitted`
 distinguishes a recovered retry result from the attempt that performed the write.
 
+When a context is reused after another writer commits, fetch a new writable
+stream before applying further changes. `FetchForWritingAsync` and `AppendAsync`
+refresh an unchanged tracked stream's version from the database. Save or discard
+pending changes to the same stream before calling `AppendAsync`.
+
 For long streams, use `AppendAsync(AppendOperation)` when you only need the
 commit result. EF Core reads the stream version and checks any supplied IDs
 without loading the existing events. When a snapshot is due, the store reads

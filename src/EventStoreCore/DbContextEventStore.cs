@@ -216,6 +216,7 @@ public sealed class DbContextEventStore(DbContext db) : IEventStore
             cancellationToken);
 
         var committedStream = await db.MatchingStreams(streamType, streamId, tenantId)
+            .AsNoTracking()
             .Include(x => x.Events)
             .SingleAsync(cancellationToken);
 
@@ -266,6 +267,8 @@ public sealed class DbContextEventStore(DbContext db) : IEventStore
             .Select(s => new
             {
                 Stream = s,
+                s.CurrentVersion,
+                s.UpdatedTimestamp,
                 HasOverlap = suppliedIds.Length > 0 && db.Set<DbEvent>().Any(e => suppliedIds.Contains(e.EventId))
             })
             .FirstOrDefaultAsync(cancellationToken);
@@ -288,7 +291,9 @@ public sealed class DbContextEventStore(DbContext db) : IEventStore
             }
         }
 
-        var stream = header?.Stream;
+        var stream = header is null
+            ? null
+            : RefreshVersion(header.Stream, header.CurrentVersion, header.UpdatedTimestamp);
         stream = expectedVersion.Mode switch
         {
             ExpectedVersionMode.Any => stream ?? CreateStream(streamType, streamId, tenantId),
@@ -504,10 +509,7 @@ public sealed class DbContextEventStore(DbContext db) : IEventStore
     /// <inheritdoc />
     public async Task<IStream?> FetchForWritingAsync(string streamType, Guid streamId, Guid tenantId, CancellationToken cancellationToken = default)
     {
-        var stream = await db.MatchingStreams(streamType, streamId, tenantId)
-            .AsTracking()
-            .Include(x => x.Events)
-            .FirstOrDefaultAsync(cancellationToken);
+        var stream = await LoadWritableStreamAsync(streamType, streamId, tenantId, cancellationToken);
         if (stream is null) return null;
         return new DbContextStream(stream, db);
     }
@@ -527,12 +529,40 @@ public sealed class DbContextEventStore(DbContext db) : IEventStore
     /// <inheritdoc />
     public async Task<IStream<T>?> FetchForWritingAsync<T>(string streamType, Guid streamId, Guid tenantId, CancellationToken cancellationToken = default) where T : IState, new()
     {
-        var stream = await db.MatchingStreams(streamType, streamId, tenantId)
-            .AsTracking()
-            .Include(x => x.Events)
-            .FirstOrDefaultAsync(cancellationToken);
+        var stream = await LoadWritableStreamAsync(streamType, streamId, tenantId, cancellationToken);
         if (stream is null) return null;
         return new DbContextStream<T>(stream, db);
+    }
+
+    private async Task<DbStream?> LoadWritableStreamAsync(
+        string streamType, Guid streamId, Guid tenantId, CancellationToken cancellationToken)
+    {
+        var row = await db.MatchingStreams(streamType, streamId, tenantId)
+            .AsTracking()
+            .Include(s => s.Events)
+            .Select(s => new { Stream = s, s.CurrentVersion, s.UpdatedTimestamp })
+            .FirstOrDefaultAsync(cancellationToken);
+
+        return row is null ? null : RefreshVersion(row.Stream, row.CurrentVersion, row.UpdatedTimestamp);
+    }
+
+    private DbStream RefreshVersion(DbStream stream, long version, DateTimeOffset updated)
+    {
+        // EF may reuse an older tracked instance. Scalars projected alongside it
+        // come from the current query, without a second read or a new race window.
+        if (stream.CurrentVersion != version)
+        {
+            var entry = db.Entry(stream);
+            if (!db.ChangeTracker.AutoDetectChangesEnabled) entry.DetectChanges();
+            if (entry.State == EntityState.Unchanged)
+            {
+                stream.CurrentVersion = version;
+                stream.UpdatedTimestamp = updated;
+                entry.OriginalValues.SetValues(stream);
+            }
+        }
+
+        return stream;
     }
 
     /// <inheritdoc />
