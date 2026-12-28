@@ -60,6 +60,24 @@ assembly-qualified default name. Configure shorter stable names before starting 
 See [upgrading checkpoint names](../src/EventStoreCore.SqlServer/README.md#upgrading-checkpoint-names)
 for the required migration and guidance on existing collisions.
 
+## Choosing the worker for eventual projections
+
+When you register `AddProjectionDaemon<TDbContext>`, that daemon owns the context's eventual
+projections regardless of registration order. Each uses its projection name and checkpoint for
+processing, pause, resume and rebuild. Ordinary subscriptions continue to run through
+`AddSubscriptionDaemon<TDbContext>`.
+
+Hosts that use only the subscription daemon keep the legacy adapter and its assembly-qualified
+subscription checkpoint. Use the same worker configuration on all instances processing a projection.
+Before adding the projection daemon or upgrading a host that previously ran both workers:
+
+1. Stop all workers for the projection. Check its read model against the event log.
+2. Keep the projection checkpoint. The old adapter's subscription row remains in the database
+   and may still appear in status listings. The projection daemon never adopts its position.
+3. Rebuild the projection via `IProjectionManager.RebuildAsync` when switching from the adapter,
+   or if the two workers may have applied the same events. Review any external side effects separately.
+4. Restart with the same configuration on every instance and verify the projection's progress.
+
 ## Typed and filtered subscriptions
 
 Implement `ISubscription<TEvent>` and register it with both type parameters to receive typed payloads without

@@ -17,6 +17,10 @@ internal sealed class EfCoreEventEventStoreBuilder<TDbContext>(
     private readonly List<Action<IServiceProvider, DbContextOptionsBuilder>> dbContextOptionsBuilders = new();
     private readonly HashSet<string> projectionNames = new(StringComparer.Ordinal);
 
+    // Identify only the adapters we add for subscription-only hosts, scoped by TDbContext.
+    private sealed class ProjectionFallback(Func<IServiceProvider, ISubscription> factory)
+        : ServiceDescriptor(typeof(ISubscription), factory, ServiceLifetime.Singleton);
+
     public void AddProjection<TProjection, TSnapshot>(ProjectionMode mode, Action<IProjectionOptions>? configure)
         where TProjection : IProjection<TSnapshot>, new()
         where TSnapshot : class, new()
@@ -44,9 +48,10 @@ internal sealed class EfCoreEventEventStoreBuilder<TDbContext>(
                 dbContextOptionsBuilder.AddInterceptors(new ProjectionInterceptor<TProjection, TSnapshot>(options, sp, version));
             });
         }
-        else
+        else if (!services.Any(d => d.ServiceType == typeof(ProjectionDaemon<TDbContext>)))
         {
-            services.AddSingleton<ISubscription>(sp => new EventualProjectionSubscription<TDbContext, TProjection, TSnapshot>(options, sp));
+            services.Add(new ProjectionFallback(
+                sp => new EventualProjectionSubscription<TDbContext, TProjection, TSnapshot>(options, sp)));
         }
     }
 
@@ -97,6 +102,12 @@ internal sealed class EfCoreEventEventStoreBuilder<TDbContext>(
                 opts => opts.LockTimeout >= TimeSpan.Zero || opts.LockTimeout == Timeout.InfiniteTimeSpan,
                 $"{nameof(ProjectionDaemonOptions.LockTimeout)} must be non-negative or Timeout.InfiniteTimeSpan.")
             .ValidateOnStart();
+
+        // A projection registered before its daemon must also have just one checkpoint.
+        foreach (var fallback in services.OfType<ProjectionFallback>().ToArray())
+        {
+            services.Remove(fallback);
+        }
 
         services.TryAddSingleton<ProjectionDaemon<TDbContext>>();
         services.AddHostedService(sp => sp.GetRequiredService<ProjectionDaemon<TDbContext>>());
