@@ -92,6 +92,12 @@ public sealed class EventTypeRegistrationOrderTests(PostgresFixture postgres, Sq
         Assert.Equal([1, 2], rows.Select(e => e.SchemaVersion));
         Assert.Contains("Title", rows[0].Data);
         Assert.Equal("work", rows[1].TypeName);
+
+        var historical = await store.Streams.FetchForReadingAsync(streamId, tenant, 1L, ct);
+        Assert.Equal(1, historical!.Version);
+        var first = Assert.Single(historical.Events);
+        Assert.Equal(eventId, first.Id);
+        Assert.Equal(new Work("first"), first.Data);
     }
 
     [Theory]

@@ -2,6 +2,7 @@ using EventStoreCore.Abstractions;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 
 namespace EventStoreCore.Tests;
@@ -156,6 +157,50 @@ public sealed class StreamPagingAndEvolutionTests
 
         Assert.Equal([1, 2], order);
         Assert.Equal(42, Assert.IsType<HistoricalEvent>(materialized.Data).Value);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task VersionedRead_UsesConfiguredSerializerAndSchemaChain(bool broken)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync(ct);
+        await using var provider = new ServiceCollection()
+            .AddDbContext<PagingDbContext>(o => o.UseSqlite(connection))
+            .AddEventStore(b =>
+            {
+                b.ExistingDbContext<PagingDbContext>();
+                b.UseSystemTextJson(o => o.PropertyNamingPolicy = JsonNamingPolicy.CamelCase);
+                b.AddEvent<HistoricalEvent>("history", 3, e => e
+                    .AddUpcaster(1, 2, json => json.Replace("oldValue", "intermediate", StringComparison.Ordinal))
+                    .AddUpcaster(2, 3, json => broken
+                        ? throw new InvalidOperationException("Failed to upgrade event")
+                        : json.Replace("intermediate", "value", StringComparison.Ordinal)));
+            }).BuildServiceProvider();
+        await using var scope = provider.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<PagingDbContext>();
+        await db.Database.EnsureCreatedAsync(ct);
+        var streamId = Guid.NewGuid();
+        db.Streams.StartStream("payments", streamId, events: new HistoricalEvent(42));
+        var row = Assert.Single(db.ChangeTracker.Entries<DbEvent>()).Entity;
+        row.SchemaVersion = 1;
+        row.Data = """{"oldValue":42}""";
+        await db.SaveChangesAsync(ct);
+
+        var latest = await db.Streams.FetchForReadingAsync("payments", streamId, ct);
+        var historical = await db.Streams.FetchForReadingAsync("payments", streamId, 1L, ct);
+        if (broken)
+        {
+            Assert.Throws<EventMaterializationException>(() => latest!.Events);
+            Assert.Throws<EventMaterializationException>(() => historical!.Events);
+        }
+        else
+        {
+            Assert.Equal(new HistoricalEvent(42), Assert.Single(latest!.Events).Data);
+            Assert.Equal(new HistoricalEvent(42), Assert.Single(historical!.Events).Data);
+        }
     }
 
     private sealed record HistoricalEvent(int Value);

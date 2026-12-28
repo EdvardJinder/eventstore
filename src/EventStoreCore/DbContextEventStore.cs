@@ -452,7 +452,7 @@ public sealed class DbContextEventStore(DbContext db) : IEventStore
             .FirstOrDefaultAsync(x => x.Id == streamId, cancellationToken);
         if (stream is null) return null;
         stream.CurrentVersion = Math.Min(version, stream.CurrentVersion);
-        return new DbContextStream(stream);
+        return new DbContextStream(stream, db);
     }
 
     /// <inheritdoc />
