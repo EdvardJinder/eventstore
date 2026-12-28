@@ -402,7 +402,7 @@ public sealed class ProjectionDaemon<TDbContext> : BackgroundService
         }
 
         var events = await projection.Options
-            .ApplyPersistedFilters(unprocessedEvents)
+            .ApplyPersistedFilters(unprocessedEvents, dbContext)
             .Where(e => e.Sequence <= headSequence.Value)
             .OrderBy(e => e.Sequence)
             .Take(_options.BatchSize)

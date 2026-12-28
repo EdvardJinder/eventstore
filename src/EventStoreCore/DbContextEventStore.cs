@@ -48,9 +48,8 @@ public sealed class DbContextEventStore(DbContext db) : IEventStore
         ArgumentNullException.ThrowIfNull(options);
         ValidateReadOptions(options);
 
-        var capturedVersion = await db.Set<DbStream>()
+        var capturedVersion = await db.MatchingStreams(streamType, streamId, tenantId)
             .AsNoTracking()
-            .Where(x => x.Id == streamId && x.StreamType == streamType && x.TenantId == tenantId)
             .Select(x => (long?)x.CurrentVersion)
             .SingleOrDefaultAsync(cancellationToken);
         if (!capturedVersion.HasValue)
@@ -217,8 +216,7 @@ public sealed class DbContextEventStore(DbContext db) : IEventStore
             events,
             cancellationToken);
 
-        var committedStream = await db.Set<DbStream>()
-            .Where(x => x.Id == streamId && x.StreamType == streamType && x.TenantId == tenantId)
+        var committedStream = await db.MatchingStreams(streamType, streamId, tenantId)
             .Include(x => x.Events)
             .SingleAsync(cancellationToken);
 
@@ -272,6 +270,15 @@ public sealed class DbContextEventStore(DbContext db) : IEventStore
                 HasOverlap = suppliedIds.Length > 0 && db.Set<DbEvent>().Any(e => suppliedIds.Contains(e.EventId))
             })
             .FirstOrDefaultAsync(cancellationToken);
+
+        // Use the database key above to detect a collision even on existing
+        // schemas with case-insensitive or space-padded string comparison.
+        if (header is not null && header.Stream.StreamType != streamType)
+        {
+            throw new InvalidOperationException(
+                $"Requested stream type '{streamType}' conflicts with stored stream type '{header.Stream.StreamType}' " +
+                $"for stream '{streamId}' and tenant '{tenantId}' under the database comparison rules.");
+        }
 
         if (header?.HasOverlap == true)
         {
@@ -394,11 +401,10 @@ public sealed class DbContextEventStore(DbContext db) : IEventStore
     /// <inheritdoc />
     public async Task<IReadOnlyStream?> FetchForReadingAsync(string streamType, Guid streamId, Guid tenantId, CancellationToken cancellationToken = default)
     {
-        var stream = await db.Set<DbStream>()
+        var stream = await db.MatchingStreams(streamType, streamId, tenantId)
             .AsNoTracking()
-            .Where(x => x.TenantId == tenantId && x.StreamType == streamType)
             .Include(x => x.Events)
-            .FirstOrDefaultAsync(x => x.Id == streamId, cancellationToken);
+            .FirstOrDefaultAsync(cancellationToken);
         if (stream is null) return null;
         return new DbContextStream(stream, db);
     }
@@ -421,11 +427,10 @@ public sealed class DbContextEventStore(DbContext db) : IEventStore
         var snapshot = _snapshots?.LoadSnapshot<T>(db, streamType, streamId, tenantId);
         var snapshotVersion = snapshot?.Version ?? 0;
 
-        var stream = await db.Set<DbStream>()
-         .AsNoTracking()
-         .Where(x => x.TenantId == tenantId && x.StreamType == streamType)
-         .Include(x => x.Events.Where(e => e.Version > snapshotVersion))
-         .FirstOrDefaultAsync(x => x.Id == streamId, cancellationToken);
+        var stream = await db.MatchingStreams(streamType, streamId, tenantId)
+            .AsNoTracking()
+            .Include(x => x.Events.Where(e => e.Version > snapshotVersion))
+            .FirstOrDefaultAsync(cancellationToken);
         if (stream is null) return null;
         return new DbContextStream<T>(stream, db, DeserializeSnapshot<T>(snapshot));
     }
@@ -445,11 +450,10 @@ public sealed class DbContextEventStore(DbContext db) : IEventStore
     /// <inheritdoc />
     public async Task<IReadOnlyStream?> FetchForReadingAsync(string streamType, Guid streamId, Guid tenantId, long version, CancellationToken cancellationToken = default)
     {
-        var stream = await db.Set<DbStream>()
+        var stream = await db.MatchingStreams(streamType, streamId, tenantId)
             .AsNoTracking()
-            .Where(x => x.TenantId == tenantId && x.StreamType == streamType)
             .Include(x => x.Events.Where(x => x.Version <= version))
-            .FirstOrDefaultAsync(x => x.Id == streamId, cancellationToken);
+            .FirstOrDefaultAsync(cancellationToken);
         if (stream is null) return null;
         stream.CurrentVersion = Math.Min(version, stream.CurrentVersion);
         return new DbContextStream(stream, db);
@@ -477,11 +481,10 @@ public sealed class DbContextEventStore(DbContext db) : IEventStore
         }
 
         var snapshotVersion = snapshot?.Version ?? 0;
-        var stream = await db.Set<DbStream>()
+        var stream = await db.MatchingStreams(streamType, streamId, tenantId)
             .AsNoTracking()
-            .Where(x => x.TenantId == tenantId && x.StreamType == streamType)
             .Include(x => x.Events.Where(x => x.Version > snapshotVersion && x.Version <= version))
-            .FirstOrDefaultAsync(x => x.Id == streamId, cancellationToken);
+            .FirstOrDefaultAsync(cancellationToken);
         if (stream is null) return null;
         stream.CurrentVersion = Math.Min(version, stream.CurrentVersion);
         return new DbContextStream<T>(stream, db, DeserializeSnapshot<T>(snapshot));
@@ -502,10 +505,10 @@ public sealed class DbContextEventStore(DbContext db) : IEventStore
     /// <inheritdoc />
     public async Task<IStream?> FetchForWritingAsync(string streamType, Guid streamId, Guid tenantId, CancellationToken cancellationToken = default)
     {
-        var stream = await db.Set<DbStream>()
-            .Where(x => x.TenantId == tenantId && x.StreamType == streamType)
+        var stream = await db.MatchingStreams(streamType, streamId, tenantId)
+            .AsTracking()
             .Include(x => x.Events)
-            .FirstOrDefaultAsync(x => x.Id == streamId, cancellationToken);
+            .FirstOrDefaultAsync(cancellationToken);
         if (stream is null) return null;
         return new DbContextStream(stream, db);
     }
@@ -525,10 +528,10 @@ public sealed class DbContextEventStore(DbContext db) : IEventStore
     /// <inheritdoc />
     public async Task<IStream<T>?> FetchForWritingAsync<T>(string streamType, Guid streamId, Guid tenantId, CancellationToken cancellationToken = default) where T : IState, new()
     {
-        var stream = await db.Set<DbStream>()
-          .Where(x => x.TenantId == tenantId && x.StreamType == streamType)
-          .Include(x => x.Events)
-          .FirstOrDefaultAsync(x => x.Id == streamId, cancellationToken);
+        var stream = await db.MatchingStreams(streamType, streamId, tenantId)
+            .AsTracking()
+            .Include(x => x.Events)
+            .FirstOrDefaultAsync(cancellationToken);
         if (stream is null) return null;
         return new DbContextStream<T>(stream, db);
     }
@@ -840,9 +843,8 @@ public sealed class DbContextEventStore(DbContext db) : IEventStore
 
     private async Task<long?> GetActualVersionAsync(string streamType, Guid streamId, Guid tenantId, CancellationToken cancellationToken)
     {
-        return await db.Set<DbStream>()
+        return await db.MatchingStreams(streamType, streamId, tenantId)
             .AsNoTracking()
-            .Where(stream => stream.Id == streamId && stream.StreamType == streamType && stream.TenantId == tenantId)
             .Select(stream => (long?)stream.CurrentVersion)
             .SingleOrDefaultAsync(cancellationToken);
     }

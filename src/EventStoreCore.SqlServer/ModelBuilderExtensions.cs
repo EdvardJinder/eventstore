@@ -16,6 +16,8 @@ public static class ModelBuilderExtensions
     /// <remarks>
     /// Logical event names retain the <c>nvarchar(max)</c> storage used in 1.0.1.
     /// The sequence index includes the full name as a non-key column.
+    /// Stream type lookups use ordinal matching. The existing database key
+    /// determines which stream types can coexist for the same ID and tenant.
     /// Scheduler claims, subscriptions and projection statuses use nonclustered keys
     /// with ordinal name comparison. Existing tables require an application migration.
     /// </remarks>
@@ -26,6 +28,13 @@ public static class ModelBuilderExtensions
         global::EventStoreCore.ModelBuilderExtensions.ConfigureEventStoreModel(modelBuilder,
             entity => entity.HasIndex(e => e.Sequence).IncludeProperties(e => e.TypeName));
         ConfigureCommitOrderedSequences(modelBuilder, includesEvents: true, includesOutbox: false);
+        // Preserve the existing schema, including the database's key collation.
+        // SQL lookups and EF relationship fixup must still respect exact stream types.
+        modelBuilder.Model.SetAnnotation(StreamIdentity.OrdinalCollation, "Latin1_General_100_BIN2");
+        var ordinalStreamType = new ValueComparer<string>(favorStructuralComparisons: false);
+        modelBuilder.Entity<DbStream>().Property(e => e.StreamType).Metadata.SetValueComparer(ordinalStreamType);
+        modelBuilder.Entity<DbEvent>().Property(e => e.StreamType).Metadata.SetValueComparer(ordinalStreamType);
+        modelBuilder.Entity<DbSnapshot>().Property(e => e.StreamType).Metadata.SetValueComparer(ordinalStreamType);
         ConfigureCheckpoint(modelBuilder.Entity<DbSubscription>());
         ConfigureCheckpoint(modelBuilder.Entity<DbProjectionStatus>());
 

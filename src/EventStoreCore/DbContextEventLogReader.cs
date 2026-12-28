@@ -44,7 +44,7 @@ internal sealed class DbContextEventLogReader(DbContext db) : IEventLogReader
 
         if (streamTypes.Length > 0)
         {
-            query = query.Where(@event => streamTypes.Contains(@event.StreamType));
+            query = query.WithStreamTypes(db, streamTypes);
         }
 
         if (eventTypes.Length > 0)
