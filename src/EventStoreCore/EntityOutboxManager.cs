@@ -8,6 +8,11 @@ namespace EventStoreCore;
 /// <summary>
 /// Manages entity-outbox subscription status, recovery, and replay.
 /// </summary>
+/// <remarks>
+/// Each operation that changes a subscription reads its persisted checkpoint under
+/// the subscription lock. Save or discard pending edits to that checkpoint first.
+/// Unrelated application changes remain pending in the scoped context.
+/// </remarks>
 /// <typeparam name="TDbContext">The DbContext containing the outbox tables.</typeparam>
 public sealed class EntityOutboxManager<TDbContext> : IOutboxSubscriptionManager
     where TDbContext : DbContext
@@ -315,8 +320,8 @@ public sealed class EntityOutboxManager<TDbContext> : IOutboxSubscriptionManager
 
         EnsureRegistered(subscriptionName);
         await using var lockHandle = await AcquireLockAsync(subscriptionName, checkpointScope, ct);
-        var status = await FindStatus(subscriptionName, checkpointScope, false)
-            .FirstOrDefaultAsync(ct);
+        var position = await ResolveReplayPositionAsync(checkpointScope, startSequence, fromTimestamp, ct);
+        var status = await LoadForUpdateAsync(subscriptionName, checkpointScope, ct);
         if (status is null)
         {
             status = new DbOutboxSubscription
@@ -328,14 +333,10 @@ public sealed class EntityOutboxManager<TDbContext> : IOutboxSubscriptionManager
             _dbContext.Add(status);
         }
 
-        status.Sequence = await ResolveReplayPositionAsync(
-            checkpointScope,
-            startSequence,
-            fromTimestamp,
-            ct);
+        status.Sequence = position;
         status.State = SubscriptionState.Active;
         ResetFailureState(status);
-        await _dbContext.SaveChangesAsync(ct);
+        await SaveCheckpointAsync(status, ct);
 
         _logger.LogInformation(
             "Reset outbox subscription {Subscription} in checkpoint scope {Scope} to sequence {Sequence}",
@@ -353,18 +354,64 @@ public sealed class EntityOutboxManager<TDbContext> : IOutboxSubscriptionManager
     {
         EnsureRegistered(subscriptionName);
         await using var lockHandle = await AcquireLockAsync(subscriptionName, checkpointScope, ct);
-        var status = await FindStatus(subscriptionName, checkpointScope, false)
-            .FirstOrDefaultAsync(ct)
+        var status = await LoadForUpdateAsync(subscriptionName, checkpointScope, ct)
             ?? throw new InvalidOperationException(
                 $"Outbox subscription '{subscriptionName}' was not initialized.");
 
         mutate(status);
-        await _dbContext.SaveChangesAsync(ct);
+        await SaveCheckpointAsync(status, ct);
         _logger.LogInformation(
             "{Action} outbox subscription {Subscription} in checkpoint scope {Scope}",
             action,
             subscriptionName,
             checkpointScope);
+    }
+
+    private async Task<DbOutboxSubscription?> LoadForUpdateAsync(
+        string subscriptionName,
+        CheckpointScopeKey checkpointScope,
+        CancellationToken ct)
+    {
+        // A worker can advance or fault this checkpoint between calls in one
+        // manager scope. A tracking query alone would reuse the old values.
+        var tracked = _dbContext.ChangeTracker.Entries<DbOutboxSubscription>()
+            .SingleOrDefault(entry =>
+                entry.Entity.SubscriptionAssemblyQualifiedName == subscriptionName &&
+                entry.Entity.CheckpointScope == checkpointScope.Scope &&
+                entry.Entity.TenantId == checkpointScope.TenantId);
+        if (tracked is null)
+        {
+            return await FindStatus(subscriptionName, checkpointScope, false).FirstOrDefaultAsync(ct);
+        }
+
+        if (tracked.State != EntityState.Unchanged)
+        {
+            throw new InvalidOperationException(
+                "Save pending changes for the target outbox checkpoint before managing it.");
+        }
+
+        await tracked.ReloadAsync(ct);
+        return tracked.State == EntityState.Detached ? null : tracked.Entity;
+    }
+
+    private async Task SaveCheckpointAsync(DbOutboxSubscription status, CancellationToken ct)
+    {
+        var pending = PendingEntry.Capture(_dbContext, except: status);
+        try
+        {
+            PendingEntry.Suppress(pending);
+            await _dbContext.SaveChangesAsync(ct);
+        }
+        catch
+        {
+            var entry = _dbContext.Entry(status);
+            entry.State = entry.State == EntityState.Added ? EntityState.Detached : EntityState.Unchanged;
+            throw;
+        }
+        finally
+        {
+            PendingEntry.Restore(pending);
+        }
     }
 
     private ValueTask<IDistributedSynchronizationHandle> AcquireLockAsync(
@@ -411,7 +458,7 @@ public sealed class EntityOutboxManager<TDbContext> : IOutboxSubscriptionManager
         var query = _dbContext.Set<DbOutboxSubscription>()
             .WithName(subscriptionName)
             .Where(status => status.CheckpointScope == checkpointScope.Scope && status.TenantId == checkpointScope.TenantId);
-        return asNoTracking ? query.AsNoTracking() : query;
+        return asNoTracking ? query.AsNoTracking() : query.AsTracking();
     }
 
     private async Task<OutboxSubscriptionStatusDto> ToStatusDtoAsync(

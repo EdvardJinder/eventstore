@@ -1,6 +1,5 @@
 using EventStoreCore.Abstractions;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using System.Runtime.CompilerServices;
@@ -244,7 +243,7 @@ public sealed class DbContextEventStore(DbContext db) : IEventStore
         var preparedEvents = hasCallerEventIds ? PrepareEvents(eventList) : [];
         var suppliedIds = hasCallerEventIds ? ValidateEventIds(preparedEvents) : [];
 
-        var pendingChanges = CapturePendingChanges();
+        var pendingChanges = PendingEntry.Capture(db);
         ValidateNoPendingTargetChanges(
             pendingChanges,
             streamType,
@@ -320,7 +319,7 @@ public sealed class DbContextEventStore(DbContext db) : IEventStore
 
         var previousVersion = stream.CurrentVersion;
         new DbContextStream(stream, db).Append(eventList);
-        SuppressUnrelatedChanges(pendingChanges);
+        PendingEntry.Suppress(pendingChanges);
 
         try
         {
@@ -375,7 +374,7 @@ public sealed class DbContextEventStore(DbContext db) : IEventStore
         }
         finally
         {
-            RestoreUnrelatedChanges(pendingChanges);
+            PendingEntry.Restore(pendingChanges);
         }
     }
 
@@ -811,14 +810,14 @@ public sealed class DbContextEventStore(DbContext db) : IEventStore
             innerException);
     }
 
-    private void DiscardConflictingAppend(IReadOnlyList<SuppressedEntry> pendingChanges)
+    private void DiscardConflictingAppend(IReadOnlyList<PendingEntry> pendingChanges)
     {
         // Inline handlers and projections can add, edit or remove rows inside SaveChanges.
         // Inspect the failed unit of work while the caller's changes are still suppressed.
         var callerEntities = pendingChanges.Select(change => change.Entity)
             .ToHashSet(ReferenceEqualityComparer.Instance);
         var changes = db.ChangeTracker.Entries()
-            .Where(entry => IsPending(entry.State) && !callerEntities.Contains(entry.Entity))
+            .Where(entry => PendingEntry.IsPending(entry.State) && !callerEntities.Contains(entry.Entity))
             .ToArray();
 
         foreach (var entry in changes)
@@ -847,18 +846,8 @@ public sealed class DbContextEventStore(DbContext db) : IEventStore
             .SingleOrDefaultAsync(cancellationToken);
     }
 
-    private IReadOnlyList<SuppressedEntry> CapturePendingChanges() =>
-        db.ChangeTracker.Entries()
-            .Where(entry => IsPending(entry.State))
-            .Select(entry => new SuppressedEntry(
-                entry.Entity,
-                entry.State,
-                entry.CurrentValues.Clone(),
-                entry.OriginalValues.Clone()))
-            .ToArray();
-
     private static void ValidateNoPendingTargetChanges(
-        IEnumerable<SuppressedEntry> pendingChanges,
+        IEnumerable<PendingEntry> pendingChanges,
         string streamType,
         Guid streamId,
         Guid tenantId)
@@ -883,39 +872,6 @@ public sealed class DbContextEventStore(DbContext db) : IEventStore
                 "Persist pending changes for the target stream before starting an append operation.");
         }
     }
-
-    private void SuppressUnrelatedChanges(IEnumerable<SuppressedEntry> entries)
-    {
-        foreach (var entry in entries)
-        {
-            db.Entry(entry.Entity).State = entry.State == EntityState.Added
-                ? EntityState.Detached
-                : EntityState.Unchanged;
-        }
-    }
-
-    private void RestoreUnrelatedChanges(IEnumerable<SuppressedEntry> entries)
-    {
-        foreach (var entry in entries)
-        {
-            var trackedEntry = db.Entry(entry.Entity);
-            if (entry.State != EntityState.Added)
-            {
-                trackedEntry.CurrentValues.SetValues(entry.CurrentValues);
-                trackedEntry.OriginalValues.SetValues(entry.OriginalValues);
-            }
-            trackedEntry.State = entry.State;
-        }
-    }
-
-    private static bool IsPending(EntityState state) =>
-        state is EntityState.Added or EntityState.Modified or EntityState.Deleted;
-
-    private sealed record SuppressedEntry(
-        object Entity,
-        EntityState State,
-        PropertyValues CurrentValues,
-        PropertyValues OriginalValues);
 
     private static void ValidateEventPayloads(IEnumerable<object> events, string parameterName)
     {
