@@ -13,8 +13,16 @@ internal sealed record PendingEntry(
 {
     internal object Entity => TrackedEntry.Entity;
 
-    internal static IReadOnlyList<PendingEntry> Capture(DbContext db, object? except = null) =>
-        db.ChangeTracker.Entries()
+    internal static IReadOnlyList<PendingEntry> Capture(DbContext db, object? except = null)
+    {
+        // Outbox capture detects changes during SaveChanges even if the caller
+        // disabled automatic detection. Protect those edits before saving.
+        if (!db.ChangeTracker.AutoDetectChangesEnabled)
+        {
+            db.ChangeTracker.DetectChanges();
+        }
+
+        return db.ChangeTracker.Entries()
             .Where(entry => IsPending(entry.State) && !ReferenceEquals(entry.Entity, except))
             .Select(entry => new PendingEntry(
                 entry,
@@ -25,6 +33,7 @@ internal sealed record PendingEntry(
                     ? entry.Properties.Where(p => p.IsModified).Select(p => p.Metadata.Name).ToArray()
                     : []))
             .ToArray();
+    }
 
     internal static void Suppress(IEnumerable<PendingEntry> entries)
     {
