@@ -50,6 +50,18 @@ infrastructure remains application-owned.
 - Provider-specific storage types and migration considerations are documented by
   the PostgreSQL, SQL Server, and SQLite packages.
 
+## Multiple outbox contexts
+
+Register `AddEntityOutbox<TDbContext>` for each context and
+`AddEntityOutboxDaemon<TDbContext>` for each outbox to dispatch. Each daemon
+uses the corresponding reader, serializer settings and checkpoint table.
+Subscription registrations, daemon options and the lock provider are shared.
+
+The default `IOutboxReader` uses the first registered outbox context. The
+default `IOutboxSubscriptionManager` uses the first registered daemon's
+context. Inject the scoped `EntityOutboxManager<TDbContext>` to inspect,
+pause or replay subscriptions for a specific daemon.
+
 ## Inline event handlers
 
 Use `AddInlineEventHandlers<TDbContext>` for local domain reactions that must be
