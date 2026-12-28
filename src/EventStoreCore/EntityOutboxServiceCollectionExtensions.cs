@@ -22,6 +22,8 @@ public static class EntityOutboxServiceCollectionExtensions
     /// Registration can precede or follow <c>AddEventStore</c>. Both share event names,
     /// aliases and upcasters. The event store selects the schema version for stream events.
     /// Outbox rows use logical names for payload evolution because they have no schema version.
+    /// Each dispatcher uses its context's reader. The default <see cref="IOutboxReader" />
+    /// uses the first registered outbox context.
     /// </remarks>
     /// <exception cref="InvalidOperationException">Another call already configured the same entity for this context.</exception>
     /// <typeparam name="TDbContext">The context containing the application entities and outbox tables.</typeparam>
@@ -64,7 +66,8 @@ public static class EntityOutboxServiceCollectionExtensions
             SequenceCommitOrder.Configure(sp, options);
         });
 
-        services.TryAddScoped<IOutboxReader, EntityOutboxReader<TDbContext>>();
+        services.TryAddScoped<EntityOutboxReader<TDbContext>>();
+        services.TryAddScoped<IOutboxReader>(sp => sp.GetRequiredService<EntityOutboxReader<TDbContext>>());
         return services;
     }
 
@@ -152,6 +155,10 @@ public static class EntityOutboxServiceCollectionExtensions
     /// <summary>
     /// Adds the hosted outbox dispatcher using the registered distributed lock provider.
     /// </summary>
+    /// <remarks>
+    /// Resolve <see cref="EntityOutboxManager{TDbContext}" /> in a scope to manage this context.
+    /// The default <see cref="IOutboxSubscriptionManager" /> uses the first registered dispatcher.
+    /// </remarks>
     /// <typeparam name="TDbContext">The context containing the outbox tables.</typeparam>
     /// <param name="services">The service collection.</param>
     /// <param name="configure">Optional daemon configuration.</param>
@@ -169,6 +176,10 @@ public static class EntityOutboxServiceCollectionExtensions
     /// <summary>
     /// Adds the hosted outbox dispatcher using a custom distributed lock provider.
     /// </summary>
+    /// <remarks>
+    /// Resolve <see cref="EntityOutboxManager{TDbContext}" /> in a scope to manage this context.
+    /// The default <see cref="IOutboxSubscriptionManager" /> uses the first registered dispatcher.
+    /// </remarks>
     /// <typeparam name="TDbContext">The context containing the outbox tables.</typeparam>
     /// <param name="services">The service collection.</param>
     /// <param name="lockProviderFactory">Creates the distributed lock provider.</param>
@@ -187,12 +198,14 @@ public static class EntityOutboxServiceCollectionExtensions
         services.TryAddSingleton<DaemonHealthMonitor>();
         services.Configure<EntityOutboxOptions>(options => configure?.Invoke(options));
         services.TryAddSingleton<EntityOutboxDaemon<TDbContext>>();
-        services.TryAddScoped<IOutboxSubscriptionManager>(sp =>
+        services.TryAddScoped<EntityOutboxManager<TDbContext>>(sp =>
             new EntityOutboxManager<TDbContext>(
                 sp.GetRequiredService<TDbContext>(),
                 sp.GetRequiredService<IDistributedLockProvider>(),
                 sp.GetServices<OutboxSubscriptionRegistration>(),
                 sp.GetRequiredService<ILogger<EntityOutboxManager<TDbContext>>>()));
+        services.TryAddScoped<IOutboxSubscriptionManager>(sp =>
+            sp.GetRequiredService<EntityOutboxManager<TDbContext>>());
         services.AddHostedService(sp => sp.GetRequiredService<EntityOutboxDaemon<TDbContext>>());
         return services;
     }

@@ -128,7 +128,7 @@ public sealed class EntityOutboxDaemon<TDbContext>(
         CancellationToken ct)
     {
         var dbContext = scope.ServiceProvider.GetRequiredService<TDbContext>();
-        var reader = (EntityOutboxReader<TDbContext>)scope.ServiceProvider.GetRequiredService<IOutboxReader>();
+        var reader = scope.ServiceProvider.GetRequiredService<EntityOutboxReader<TDbContext>>();
         var name = registration.Name;
         var startedAt = timeProvider.GetTimestamp();
         using var activity = EventStoreDaemonDiagnostics.StartBatch(name, "outbox-subscription");

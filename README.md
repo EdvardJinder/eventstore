@@ -235,6 +235,30 @@ event names. See the [PostgreSQL](src/EventStoreCore.Postgres/README.md#upgradin
 and [SQL Server](src/EventStoreCore.SqlServer/README.md#upgrading-the-entity-outbox)
 upgrade notes. SQLite keeps its existing index.
 
+### Multiple outbox contexts
+
+Register `AddEntityOutbox<TDbContext>` for each context and
+`AddEntityOutboxDaemon<TDbContext>` for each outbox you want to dispatch.
+Each daemon uses its own context's reader, JSON settings and checkpoint table.
+With separate databases, the same subscription can advance independently in
+each database. Subscription registrations, daemon options and the distributed
+lock provider are shared. Matching subscription names and checkpoint scopes
+use the same lock, so one batch can delay another.
+
+The default `IOutboxReader` uses the first registered outbox context. The
+default `IOutboxSubscriptionManager` and built-in admin endpoints use the
+first registered outbox daemon's context. To manage a specific dispatcher,
+resolve its scoped manager.
+
+```csharp
+await using var scope = serviceProvider.CreateAsyncScope();
+var billing = scope.ServiceProvider.GetRequiredService<EntityOutboxManager<BillingDbContext>>();
+var reports = scope.ServiceProvider.GetRequiredService<EntityOutboxManager<ReportsDbContext>>();
+
+await billing.PauseAsync("deliver", ct);
+await reports.ReplayAsync("deliver", startSequence: 1, ct: ct);
+```
+
 ## Inline domain event handlers
 
 Inline handlers are for module-local reactions that must commit atomically with
