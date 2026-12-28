@@ -263,6 +263,8 @@ public sealed class SubscriptionDaemon<TDbContext>(
                     await CommitBatchAsync();
                 }
 
+                _serviceProvider.GetService<DaemonHealthMonitor>()?
+                    .Observe<TDbContext>(name, "subscription", checkpointScope, subscription.State);
                 return 0;
             }
 
@@ -280,7 +282,7 @@ public sealed class SubscriptionDaemon<TDbContext>(
                     await CommitBatchAsync();
                 }
 
-                _serviceProvider.GetService<DaemonHealthMonitor>()?.Heartbeat(name, "subscription");
+                _serviceProvider.GetService<DaemonHealthMonitor>()?.Observe<TDbContext>(name, "subscription", checkpointScope, subscription.State);
                 return 0;
             }
 
@@ -417,7 +419,7 @@ public sealed class SubscriptionDaemon<TDbContext>(
                 processedCount,
                 _timeProvider.GetElapsedTime(startedAt),
                 checkpointLag);
-            _serviceProvider.GetService<DaemonHealthMonitor>()?.Heartbeat(name, "subscription");
+            _serviceProvider.GetService<DaemonHealthMonitor>()?.Observe<TDbContext>(name, "subscription", checkpointScope, subscription.State);
 
             return processedCount;
         }
@@ -751,6 +753,6 @@ public sealed class SubscriptionDaemon<TDbContext>(
                     identity);
             }
         }
-        _serviceProvider.GetService<DaemonHealthMonitor>()?.Fault(identity, kind, exception);
+        _serviceProvider.GetService<DaemonHealthMonitor>()?.Fault<TDbContext>(identity, kind, checkpointScope, exception.Message);
     }
 }

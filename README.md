@@ -185,6 +185,13 @@ advancing.
 
 Each outbox subscription has its own checkpoint, retry state, and distributed lock. One failed destination does not block another. Successfully consumed rows are retained for audit and replay; `IOutboxReader.CleanupAsync` deletes only through the slowest persisted subscription checkpoint. Stream subscriptions and entity-outbox subscriptions are separate logs and have no combined ordering.
 
+`DaemonHealthMonitor.CheckHealth` reports a separate entry per context type, daemon kind,
+logical name and checkpoint scope. Use `DbContextName` and `TenantId` to distinguish entries
+with the same `Identity`. A global checkpoint has a null tenant ID. A failure remains unhealthy
+until that checkpoint recovers or is explicitly paused. Workers report persisted faults when
+they poll after a restart. The monitor only knows about checkpoints observed in this process.
+
+
 The PostgreSQL and SQL Server integrations serialize generated event and outbox
 sequence allocation with a transaction-scoped database lock. The lock is held
 through commit, so a subscription checkpoint cannot pass an uncommitted lower
