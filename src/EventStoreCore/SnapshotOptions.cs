@@ -6,7 +6,9 @@ namespace EventStoreCore;
 public sealed class SnapshotOptions
 {
     /// <summary>
-    /// The stream version interval at which snapshots are written.
+    /// The stream version interval at which snapshots are evaluated.
+    /// A state that reads an unassigned global sequence is snapshotted only
+    /// through the persisted prefix. Typed reads replay the remaining events.
     /// </summary>
     public int Interval { get; set; } = 100;
 

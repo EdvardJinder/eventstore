@@ -163,6 +163,9 @@ public class DbContextStream<T> : DbContextStream, IStream<T> where T : IState, 
         _stateEvents = MaterializeEvents(dbStream.Events);
     }
 
+    internal bool ReadUnassignedSequence =>
+        _stateEvents?.Any(e => e.Metadata.ReadUnassignedSequence) == true;
+
     /// <inheritdoc />
     public T State
     {

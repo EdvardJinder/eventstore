@@ -43,7 +43,6 @@ public class Event : IEvent
         Data = data;
         TypeName = dbEvent.TypeName;
         StreamType = dbEvent.StreamType;
-        Sequence = dbEvent.Sequence;
         Metadata = new EventMetadata(
             dbEvent.CorrelationId,
             dbEvent.CausationId,
@@ -100,7 +99,7 @@ public class Event : IEvent
     public string StreamType { get; }
 
     /// <inheritdoc />
-    public long Sequence { get; }
+    public long Sequence => Metadata.GlobalSequence;
 
     /// <inheritdoc />
     public EventMetadata Metadata { get; }
