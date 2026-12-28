@@ -74,6 +74,7 @@ public class ProviderModelConfigurationTests
             .Options;
 
         using var context = new PostgresContext(options);
+        AssertOriginalSchedulerKey(context);
         var entityType = context.Model.FindEntityType(typeof(DbEvent));
         var property = entityType?.FindProperty(nameof(DbEvent.Data));
         var snapshotEntityType = context.Model.FindEntityType(typeof(DbSnapshot));
@@ -122,6 +123,7 @@ public class ProviderModelConfigurationTests
             .Options;
 
         using var context = new SqliteContext(options);
+        AssertOriginalSchedulerKey(context);
         var eventType = context.Model.FindEntityType(typeof(DbEvent));
         var snapshotType = context.Model.FindEntityType(typeof(DbSnapshot));
 
@@ -129,6 +131,15 @@ public class ProviderModelConfigurationTests
         Assert.Equal("TEXT", eventType?.FindProperty(nameof(DbEvent.Headers))?.GetColumnType());
         Assert.Equal("TEXT", snapshotType?.FindProperty(nameof(DbSnapshot.Data))?.GetColumnType());
         Assert.Null(context.Model.FindAnnotation(SequenceCommitOrder.AcquireLockSqlAnnotation));
+    }
+
+    private static void AssertOriginalSchedulerKey(DbContext context)
+    {
+        var application = context.Model.FindEntityType(typeof(DbSchedulerEventApplication))!;
+        Assert.Equal(["ProviderName", "RegistrationName", "TenantId", "EventId"],
+            application.FindPrimaryKey()!.Properties.Select(p => p.Name));
+        Assert.Null(application.FindProperty(nameof(DbSchedulerEventApplication.ProviderNameLength)));
+        Assert.Null(application.FindProperty(nameof(DbSchedulerEventApplication.RegistrationNameLength)));
     }
 
     [Fact]

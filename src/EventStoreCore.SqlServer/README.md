@@ -101,3 +101,35 @@ the entire entity save.
 Keep existing messages, sequence values and subscription checkpoints intact.
 Check for `DATALENGTH(TypeName) > 900` in `OutboxMessages` before any downgrade
 that would restore the old column width.
+
+## Upgrading scheduler names
+
+`UseEventStore()` configures the `SchedulerEventApplications` table. Provider
+and registration names are compared exactly, including case and trailing spaces.
+For example, `pay`, `PAY` and `pay ` are three independent actions. Keep the
+exact names stable across deployments to preserve replay identity.
+The limits are 200 UTF-16 code units for the provider and 500 for the
+registration. Longer names raise `ArgumentOutOfRangeException` before the
+scheduler runs the action, even when only trailing spaces exceed the limit.
+
+When upgrading a beta database, stop scheduler workers, generate an application
+EF Core migration and apply it before starting the new workers. Check that the
+migration preserves existing rows in `SchedulerEventApplications` and follows
+these steps.
+
+1. Drop the old clustered primary key.
+2. Set `ProviderName` and `RegistrationName` to `Latin1_General_100_BIN2`.
+   Keep their existing `nvarchar(200)` and `nvarchar(500)` widths.
+3. Add persisted computed columns `ProviderNameLength` and
+   `RegistrationNameLength`. Each uses `DATALENGTH(name) / 2` to count UTF-16
+   code units, including spaces that SQL Server pads during string comparisons.
+4. Recreate the primary key as nonclustered on the two names, `TenantId`,
+   `EventId` and the two lengths. Its maximum size is 1,440 bytes, within
+   the 1,700-byte nonclustered index limit on SQL Server 2016 and later.
+
+The migration preserves pending and completed claims. It cannot reconstruct an
+action that an older collation treated as already complete. Check existing jobs
+before replaying any affected events. Before downgrading, check for collisions
+under the previous collation and rows where
+`DATALENGTH(ProviderName) + DATALENGTH(RegistrationName) + 32 > 900`.
+Either condition can prevent the old primary key from being restored.

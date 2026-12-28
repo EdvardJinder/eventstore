@@ -370,7 +370,9 @@ EventStoreCore integrates with schedulers at the subscription boundary. It does 
 - After a restart, a pending claim stops the batch before that event. The daemon commits earlier progress and releases the transaction and lock. Later polls skip actions already completed for that event and can take over unfinished claims after five minutes. Waiting does not count toward the retry limit.
 - A crash after submitting a job but before recording completion can repeat the action. Make scheduling and job execution idempotent and re-check current stream state before acting.
 
-The checkpoint fix requires no schema migration. If an earlier version already advanced past an unfinished action, inspect the scheduler for existing jobs before replaying the subscription from a checkpoint before the affected event. The daemon does not rewind existing checkpoints automatically.
+The checkpoint fix itself requires no schema migration. SQL Server applications
+upgrading from the beta need a separate [scheduler name migration](src/EventStoreCore.SqlServer/README.md#upgrading-scheduler-names).
+If an earlier version already advanced past an unfinished action, inspect the scheduler for existing jobs before replaying the subscription from a checkpoint before the affected event. The daemon does not rewind existing checkpoints automatically.
 
 ### Guidance
 
