@@ -100,7 +100,24 @@ internal sealed class SnapshotRegistration<TState> : SnapshotRegistration
                 .ToList()
         };
 
-        var state = new DbContextStream<TState>(tailStream, db, snapshotState).State;
+        var replay = new DbContextStream<TState>(tailStream, db, snapshotState);
+        var data = serializer.Serialize(replay.State, typeof(TState));
+        if (replay.ReadUnassignedSequence)
+        {
+            // Generated sequences are unavailable until SaveChanges. Keep the
+            // confirmed prefix and let typed reads replay the pending batch
+            // with its real sequence numbers. Never guess a database sequence.
+            tailStream.Events = tailStream.Events.TakeWhile(e => e.Sequence > 0).ToList();
+            if (tailStream.Events.Count == 0)
+            {
+                return;
+            }
+
+            tailStream.CurrentVersion = tailStream.Events.Last().Version;
+            var committed = new DbContextStream<TState>(tailStream, db, snapshotState);
+            data = serializer.Serialize(committed.State, typeof(TState));
+        }
+
         if (snapshot is null)
         {
             snapshot = new DbSnapshot
@@ -113,8 +130,8 @@ internal sealed class SnapshotRegistration<TState> : SnapshotRegistration
             db.Add(snapshot);
         }
 
-        snapshot.Version = stream.CurrentVersion;
-        snapshot.Data = serializer.Serialize(state, typeof(TState));
+        snapshot.Version = tailStream.CurrentVersion;
+        snapshot.Data = data;
         snapshot.SchemaVersion = SchemaVersion;
         snapshot.Timestamp = DateTimeOffset.UtcNow;
     }

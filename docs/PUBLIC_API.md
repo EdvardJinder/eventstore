@@ -80,6 +80,20 @@ and the [checkpoint ordering requirements](../README.md#checkpoint-ordering-upgr
 - The generated `Events.Sequence` is the relational event primary key. Stream-version concurrency remains enforced by a unique `(StreamId, StreamType, TenantId, Version)` index.
 - EventStoreCore packages remain `net10.0`-only because their EF Core 10 dependency graph exposes only `net10.0` assets.
 
+## Snapshot state and global ordering
+
+The database assigns `IEvent.Sequence` and `IEvent.Metadata.GlobalSequence`
+when saving. An event being appended still reports zero. If a snapshot reads
+that provisional value, only the previously persisted prefix is eligible for
+storage. The first snapshot may therefore be deferred. A typed read replays
+the remaining events with their assigned sequences. States that do not use
+these fields keep their normal snapshot intervals.
+
+Keep `IState.Apply` deterministic and free of side effects. It can run again
+when building a snapshot from the persisted prefix. If older snapshots used
+either sequence field, increment the affected state's `SchemaVersion` with
+`SnapshotSchemaMismatchBehavior.Rebuild` to rebuild from the event log.
+
 ## Verify release metadata locally
 
 Use the same version for compilation and packing. The SDK sets the product version

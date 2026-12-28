@@ -73,7 +73,7 @@ public sealed class EventMetadata
         TenantId = tenantId;
         StreamId = streamId;
         StreamVersion = streamVersion;
-        GlobalSequence = globalSequence;
+        _globalSequence = globalSequence;
     }
 
     /// <summary>
@@ -126,8 +126,21 @@ public sealed class EventMetadata
     /// </summary>
     public long StreamVersion { get; }
 
+    private readonly long _globalSequence;
+
+    // Snapshot evaluation uses fresh envelopes. Record a dependency on an
+    // unassigned value without changing the value exposed to application code.
+    internal bool ReadUnassignedSequence { get; private set; }
+
     /// <summary>
-    /// The event's global ordering sequence.
+    /// The event's global ordering sequence, or zero before persistence.
     /// </summary>
-    public long GlobalSequence { get; }
+    public long GlobalSequence
+    {
+        get
+        {
+            if (_globalSequence == 0) ReadUnassignedSequence = true;
+            return _globalSequence;
+        }
+    }
 }
