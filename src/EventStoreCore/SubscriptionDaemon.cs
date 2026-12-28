@@ -229,6 +229,15 @@ public sealed class SubscriptionDaemon<TDbContext>(
             ? null
             : await dbContext.Database.BeginTransactionAsync(stoppingToken);
 
+        // Without savepoints, the whole transaction is the rollback boundary for a handler.
+        // Commit each successful event with its checkpoint before attempting the next one.
+        var singleEventTransaction = transaction?.SupportsSavepoints == false && dbContext.Database.IsRelational();
+        if (singleEventTransaction)
+        {
+            batchSize = 1;
+            checkpointFrequency = 1;
+        }
+
         Task CommitBatchAsync() => transaction?.CommitAsync(stoppingToken) ?? Task.CompletedTask;
 
         try
@@ -359,6 +368,10 @@ public sealed class SubscriptionDaemon<TDbContext>(
                     {
                         await transaction.RollbackToSavepointAsync(savepointName, stoppingToken);
                     }
+                    else if (singleEventTransaction)
+                    {
+                        await transaction!.RollbackAsync(stoppingToken);
+                    }
                     dbContext.ChangeTracker.Clear();
 
                     subscription = await checkpoint.FirstOrDefaultAsync(stoppingToken)
@@ -391,8 +404,12 @@ public sealed class SubscriptionDaemon<TDbContext>(
                         ex,
                         stoppingToken);
                     EventStoreDaemonDiagnostics.Failed(name, "subscription");
+                    // After a full rollback, SaveChanges persists only the fault in a new unit of work.
                     await dbContext.SaveChangesAsync(stoppingToken);
-                    await CommitBatchAsync();
+                    if (!singleEventTransaction)
+                    {
+                        await CommitBatchAsync();
+                    }
                     return processedCount;
                 }
             }

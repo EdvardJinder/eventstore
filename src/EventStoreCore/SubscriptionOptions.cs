@@ -6,12 +6,14 @@ using EventStoreCore.Abstractions;
 public sealed class SubscriptionOptions
 {
     /// <summary>
-    /// The number of events to read and process in each daemon batch.
+    /// The maximum number of events to read and process in each daemon batch.
+    /// Relational transactions without savepoints limit a batch to one event.
     /// </summary>
     public int BatchSize { get; set; } = 500;
 
     /// <summary>
     /// How many processed events to handle before persisting the subscription checkpoint.
+    /// Relational transactions without savepoints persist the checkpoint after each event.
     /// </summary>
     public int CheckpointFrequency { get; set; } = 1;
 
