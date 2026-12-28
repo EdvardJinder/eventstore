@@ -179,7 +179,7 @@ public sealed class SubscriptionDaemon<TDbContext>(
             Math.Max(1, _options.CheckpointFrequency));
     }
 
-    private Task<int> ProcessNextBatchAsync(
+    internal Task<int> ProcessNextBatchAsync(
         IServiceScope scope,
         SubscriptionRegistration registration,
         CancellationToken stoppingToken,
@@ -269,7 +269,7 @@ public sealed class SubscriptionDaemon<TDbContext>(
             var serializer = scope.ServiceProvider.GetService<IEventStoreSerializer>()
                 ?? new SystemTextJsonEventStoreSerializer();
             var processedCount = 0;
-            long? lastProcessedSequence = null;
+            var lastProcessedSequence = subscription.Sequence;
 
             foreach (var nextEvent in nextEvents)
             {
@@ -279,101 +279,48 @@ public sealed class SubscriptionDaemon<TDbContext>(
                     await transaction.CreateSavepointAsync(savepointName, stoppingToken);
                 }
 
+                var attemptedAt = _timeProvider.GetUtcNow();
                 try
                 {
-                    var previousAttemptAt = subscription.LastAttemptAt;
-                    subscription.LastAttemptAt = _timeProvider.GetUtcNow();
+                    var @event = await ReadMatchingEventAsync(
+                        registration, nextEvent, registry, serializer, stoppingToken);
 
-                    if (!registration.Options.MatchesPersisted(nextEvent))
+                    if (@event is not null && !await TryHandleAsync(
+                            subscriptionImpl, dbContext, scope.ServiceProvider, @event, stoppingToken))
                     {
-                        processedCount++;
-                        lastProcessedSequence = nextEvent.Sequence;
-                        subscription.Sequence = nextEvent.Sequence;
-                        MarkProcessed(subscription);
-                        continue;
+                        // Poll again outside the transaction without advancing past this claim.
+                        logger.LogDebug(
+                            "Waiting for a scheduler claim at sequence {Sequence} for subscription {Subscription}",
+                            nextEvent.Sequence, name);
+                        break;
                     }
 
-                    IEvent @event;
-                    try
-                    {
-                        @event = nextEvent.ToEvent(registry, serializer);
-                    }
-                    catch (EventMaterializationException ex)
-                    {
-                        if (await HandleUnknownEventAsync(registration, subscription, nextEvent, ex, stoppingToken))
-                        {
-                            processedCount++;
-                            lastProcessedSequence = nextEvent.Sequence;
-                            subscription.Sequence = nextEvent.Sequence;
-                            MarkProcessed(subscription);
-                            continue;
-                        }
-
-                        throw;
-                    }
-
-                    if (!registration.Options.MatchesMaterialized(@event.EventType))
-                    {
-                        processedCount++;
-                        lastProcessedSequence = nextEvent.Sequence;
-                        subscription.Sequence = nextEvent.Sequence;
-                        MarkProcessed(subscription);
-                        continue;
-                    }
-
-                    var isScopedSubscription = subscriptionImpl is IScopedSubscription;
-                    if (subscriptionImpl is IScopedSubscription scoped)
-                    {
-                        await scoped.HandleAsync(
-                            dbContext,
-                            scope.ServiceProvider,
-                            @event,
-                            stoppingToken);
-                    }
-                    else if (subscriptionImpl is SchedulerSubscription scheduler)
-                    {
-                        if (!await scheduler.TryHandleAsync(@event, stoppingToken))
-                        {
-                            // End this batch at the last completed event. Poll again outside
-                            // the transaction and lock without consuming a retry attempt.
-                            subscription.LastAttemptAt = previousAttemptAt;
-                            if (createdSubscription && processedCount == 0)
-                            {
-                                await dbContext.SaveChangesAsync(stoppingToken);
-                            }
-
-                            logger.LogDebug(
-                                "Waiting for a scheduler claim at sequence {Sequence} for subscription {Subscription}",
-                                nextEvent.Sequence, name);
-                            break;
-                        }
-                    }
-                    else
-                    {
-                        await subscriptionImpl.Handle(@event, stoppingToken);
-                    }
-
-                    processedCount++;
-                    lastProcessedSequence = nextEvent.Sequence;
-
+                    subscription.LastAttemptAt = attemptedAt;
                     MarkProcessed(subscription);
 
-                    var shouldCheckpoint = processedCount % checkpointFrequency == 0;
-                    if (shouldCheckpoint)
+                    // Coalesce skipped rows into the next checkpoint or the final batch write.
+                    if (@event is not null)
                     {
-                        subscription.Sequence = nextEvent.Sequence;
+                        var shouldCheckpoint = (processedCount + 1) % checkpointFrequency == 0;
+                        if (shouldCheckpoint)
+                        {
+                            subscription.Sequence = nextEvent.Sequence;
+                        }
+
+                        if (subscriptionImpl is IScopedSubscription || shouldCheckpoint)
+                        {
+                            await dbContext.SaveChangesAsync(stoppingToken);
+                        }
                     }
 
-                    // Persist handler mutations inside the batch transaction before establishing
-                    // the next event savepoint. They remain invisible until the batch commits.
-                    if (isScopedSubscription || shouldCheckpoint)
-                    {
-                        await dbContext.SaveChangesAsync(stoppingToken);
-                    }
                     if (transaction.SupportsSavepoints)
                     {
                         await transaction.ReleaseSavepointAsync(savepointName, stoppingToken);
                     }
+
+                    // A rollback must only restore progress through earlier successful events.
+                    processedCount++;
+                    lastProcessedSequence = nextEvent.Sequence;
                 }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
                 {
@@ -410,12 +357,8 @@ public sealed class SubscriptionDaemon<TDbContext>(
                         subscriptionSet.Add(subscription);
                     }
 
-                    if (lastProcessedSequence is long persistedSequence)
-                    {
-                        subscription.Sequence = persistedSequence;
-                    }
-
-                    PersistFailure(subscription, nextEvent.Sequence, ex);
+                    subscription.Sequence = lastProcessedSequence;
+                    PersistFailure(subscription, nextEvent.Sequence, attemptedAt, ex);
                     if (registration.Options.UnknownEventPolicy == UnknownEventPolicy.Quarantine &&
                         ex is EventMaterializationException)
                     {
@@ -437,9 +380,10 @@ public sealed class SubscriptionDaemon<TDbContext>(
                 }
             }
 
-            if (lastProcessedSequence is long finalSequence && subscription.Sequence != finalSequence)
+            // A new subscription also needs its initial checkpoint if its first claim is busy.
+            if (subscription.Sequence != lastProcessedSequence || (createdSubscription && processedCount == 0))
             {
-                subscription.Sequence = finalSequence;
+                subscription.Sequence = lastProcessedSequence;
                 await dbContext.SaveChangesAsync(stoppingToken);
             }
 
@@ -634,11 +578,14 @@ public sealed class SubscriptionDaemon<TDbContext>(
     private void PersistFailure(
         DbSubscription subscription,
         long failedSequence,
+        DateTimeOffset attemptedAt,
         Exception exception)
     {
-        subscription.AttemptCount += 1;
-        subscription.LastAttemptAt ??= _timeProvider.GetUtcNow();
-        subscription.NextAttemptAt = subscription.LastAttemptAt.Value.Add(_options.RetryDelay);
+        subscription.AttemptCount = subscription.FailedEventSequence == failedSequence
+            ? subscription.AttemptCount + 1
+            : 1;
+        subscription.LastAttemptAt = attemptedAt;
+        subscription.NextAttemptAt = attemptedAt.Add(_options.RetryDelay);
         subscription.LastError = exception.ToString();
         subscription.FailedEventSequence = failedSequence;
         subscription.State = subscription.AttemptCount >= _options.MaxRetryAttempts
@@ -687,47 +634,72 @@ public sealed class SubscriptionDaemon<TDbContext>(
             Options = new SubscriptionRegistrationOptions()
         };
 
-    private async ValueTask<bool> HandleUnknownEventAsync(
+    private async ValueTask<IEvent?> ReadMatchingEventAsync(
         SubscriptionRegistration registration,
-        DbSubscription subscription,
         DbEvent dbEvent,
-        EventMaterializationException exception,
+        EventTypeRegistry? registry,
+        IEventStoreSerializer serializer,
         CancellationToken ct)
     {
-        switch (registration.Options.UnknownEventPolicy)
+        if (!registration.Options.MatchesPersisted(dbEvent))
         {
-            case UnknownEventPolicy.Skip:
-                logger.LogWarning(
-                    exception,
-                    "Skipping unknown event at sequence {Sequence} for subscription {Subscription}",
+            return null;
+        }
+
+        try
+        {
+            var @event = dbEvent.ToEvent(registry, serializer);
+            return registration.Options.MatchesMaterialized(@event.EventType) ? @event : null;
+        }
+        catch (EventMaterializationException ex) when (registration.Options.UnknownEventPolicy == UnknownEventPolicy.Skip)
+        {
+            logger.LogWarning(
+                ex,
+                "Skipping unknown event at sequence {Sequence} for subscription {Subscription}",
+                dbEvent.Sequence,
+                registration.Name);
+            return null;
+        }
+        catch (EventMaterializationException ex) when (registration.Options.UnknownEventPolicy == UnknownEventPolicy.Custom)
+        {
+            var handler = registration.Options.UnknownEventHandler
+                ?? throw new InvalidOperationException(
+                    "UnknownEventPolicy.Custom requires a handler configured with HandleUnknown.");
+            await handler(
+                new UnknownEventContext(
+                    dbEvent.EventId,
+                    dbEvent.StreamId,
+                    dbEvent.StreamType,
+                    dbEvent.TenantId,
                     dbEvent.Sequence,
-                    registration.Name);
-                return true;
+                    dbEvent.Version,
+                    dbEvent.TypeName,
+                    dbEvent.Type,
+                    dbEvent.Data,
+                    dbEvent.Timestamp,
+                    ex),
+                ct);
+            return null;
+        }
+    }
 
-            case UnknownEventPolicy.Custom:
-                var handler = registration.Options.UnknownEventHandler
-                    ?? throw new InvalidOperationException(
-                        "UnknownEventPolicy.Custom requires a handler configured with HandleUnknown.");
-                await handler(
-                    new UnknownEventContext(
-                        dbEvent.EventId,
-                        dbEvent.StreamId,
-                        dbEvent.StreamType,
-                        dbEvent.TenantId,
-                        dbEvent.Sequence,
-                        dbEvent.Version,
-                        dbEvent.TypeName,
-                        dbEvent.Type,
-                        dbEvent.Data,
-                        dbEvent.Timestamp,
-                        exception),
-                    ct);
+    private static async ValueTask<bool> TryHandleAsync(
+        ISubscription subscription,
+        TDbContext dbContext,
+        IServiceProvider services,
+        IEvent @event,
+        CancellationToken ct)
+    {
+        switch (subscription)
+        {
+            case IScopedSubscription scoped:
+                await scoped.HandleAsync(dbContext, services, @event, ct);
                 return true;
-
-            case UnknownEventPolicy.Fail:
-            case UnknownEventPolicy.Quarantine:
+            case SchedulerSubscription scheduler:
+                return await scheduler.TryHandleAsync(@event, ct);
             default:
-                return false;
+                await subscription.Handle(@event, ct);
+                return true;
         }
     }
 
