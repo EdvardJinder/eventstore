@@ -13,6 +13,18 @@
     <EnablePackageValidation>true</EnablePackageValidation>
   </PropertyGroup>
 
+  <!-- Keep persisted assembly-qualified names stable across 1.x. Derive the
+       file version from Version before the SDK defaults it to AssemblyVersion. -->
+  <Target Name="SetEventStoreAssemblyVersions" BeforeTargets="GetAssemblyVersion"
+          Condition="'$(EnablePackageValidation)' == 'true'">
+    <GetAssemblyVersion NuGetVersion="$(Version)" Condition="'$(FileVersion)' == ''">
+      <Output TaskParameter="AssemblyVersion" PropertyName="FileVersion" />
+    </GetAssemblyVersion>
+    <PropertyGroup>
+      <AssemblyVersion>1.0.0.0</AssemblyVersion>
+    </PropertyGroup>
+  </Target>
+
   <!-- Compare every package shipped in 1.0.1 with its published assembly during pack.
        New providers and scheduling packages have no 1.0.1 baseline. -->
   <PropertyGroup Condition="'$(MSBuildProjectName)' == 'EventStoreCore'
