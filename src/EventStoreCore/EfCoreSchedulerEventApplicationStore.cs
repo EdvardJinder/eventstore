@@ -22,11 +22,7 @@ internal sealed class EfCoreSchedulerEventApplicationStore<TDbContext>(
         await using var scope = scopeFactory.CreateAsyncScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<TDbContext>();
 
-        var application = dbContext.Set<DbSchedulerEventApplication>()
-            .Where(x => x.ProviderName == providerName &&
-                        x.RegistrationName == registrationName &&
-                        x.TenantId == tenantId &&
-                        x.EventId == eventId);
+        var application = FindApplication(dbContext, providerName, registrationName, tenantId, eventId);
         var existing = await application.AsNoTracking().SingleOrDefaultAsync(ct);
         if (existing is { CompletedAtUtc: not null })
         {
@@ -93,13 +89,8 @@ internal sealed class EfCoreSchedulerEventApplicationStore<TDbContext>(
 
         // Compare ownership in the write itself. A timed-out worker may return after takeover.
         var now = DateTime.UtcNow;
-        var updated = await dbContext.Set<DbSchedulerEventApplication>()
-            .Where(x => x.ProviderName == providerName &&
-                        x.RegistrationName == registrationName &&
-                        x.TenantId == tenantId &&
-                        x.EventId == eventId &&
-                        x.ClaimId == claimId &&
-                        x.CompletedAtUtc == null)
+        var updated = await FindApplication(dbContext, providerName, registrationName, tenantId, eventId)
+            .Where(x => x.ClaimId == claimId && x.CompletedAtUtc == null)
             .ExecuteUpdateAsync(updates => updates.SetProperty(x => x.CompletedAtUtc, now), ct);
         return updated == 1;
     }
@@ -115,13 +106,39 @@ internal sealed class EfCoreSchedulerEventApplicationStore<TDbContext>(
         await using var scope = scopeFactory.CreateAsyncScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<TDbContext>();
 
-        await dbContext.Set<DbSchedulerEventApplication>()
+        await FindApplication(dbContext, providerName, registrationName, tenantId, eventId)
+            .Where(x => x.ClaimId == claimId && x.CompletedAtUtc == null)
+            .ExecuteDeleteAsync(ct);
+    }
+
+    private static IQueryable<DbSchedulerEventApplication> FindApplication(
+        TDbContext dbContext, string providerName, string registrationName, Guid tenantId, Guid eventId)
+    {
+        var applications = dbContext.Set<DbSchedulerEventApplication>();
+        var query = applications
             .Where(x => x.ProviderName == providerName &&
                         x.RegistrationName == registrationName &&
                         x.TenantId == tenantId &&
-                        x.EventId == eventId &&
-                        x.ClaimId == claimId &&
-                        x.CompletedAtUtc == null)
-            .ExecuteDeleteAsync(ct);
+                        x.EventId == eventId);
+
+        var entity = applications.EntityType;
+        if (entity.FindProperty(nameof(DbSchedulerEventApplication.RegistrationNameLength)) is null)
+        {
+            return query;
+        }
+
+        // A provider that pads comparisons can also silently truncate excess spaces on insert.
+        ValidateLength(nameof(DbSchedulerEventApplication.ProviderName), providerName, nameof(providerName));
+        ValidateLength(nameof(DbSchedulerEventApplication.RegistrationName), registrationName, nameof(registrationName));
+        return query.Where(x => x.ProviderNameLength == providerName.Length &&
+                                x.RegistrationNameLength == registrationName.Length);
+
+        void ValidateLength(string property, string value, string parameter)
+        {
+            if (entity.GetProperty(property).GetMaxLength() is int limit)
+            {
+                ArgumentOutOfRangeException.ThrowIfGreaterThan(value.Length, limit, parameter);
+            }
+        }
     }
 }

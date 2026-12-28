@@ -14,6 +14,8 @@ public static class ModelBuilderExtensions
     /// <remarks>
     /// Logical event names retain the <c>nvarchar(max)</c> storage used in 1.0.1.
     /// The sequence index includes the full name as a non-key column.
+    /// Scheduler claims use a nonclustered key with ordinal name comparison.
+    /// Existing scheduler tables require an application migration.
     /// </remarks>
     /// <param name="modelBuilder">The model builder.</param>
     public static void UseEventStore(this ModelBuilder modelBuilder)
@@ -41,6 +43,28 @@ public static class ModelBuilderExtensions
                 .HasColumnType("nvarchar(max)");
         });
 
+        modelBuilder.Entity<DbSchedulerEventApplication>(entity =>
+        {
+            const string ordinal = "Latin1_General_100_BIN2";
+            entity.Property(x => x.ProviderName).UseCollation(ordinal);
+            entity.Property(x => x.RegistrationName).UseCollation(ordinal);
+
+            // Even BIN2 pads strings with spaces for equality. Include the original
+            // UTF-16 lengths in the key so trailing spaces remain significant.
+            entity.Property(x => x.ProviderNameLength)
+                .HasComputedColumnSql("ISNULL(DATALENGTH([ProviderName]) / 2, 0)", stored: true)
+                .ValueGeneratedOnAdd();
+            entity.Property(x => x.RegistrationNameLength)
+                .HasComputedColumnSql("ISNULL(DATALENGTH([RegistrationName]) / 2, 0)", stored: true)
+                .ValueGeneratedOnAdd();
+
+            // At maximum length this key needs 1,440 bytes, above the clustered limit of 900.
+            entity.HasKey(x => new
+            {
+                x.ProviderName, x.RegistrationName, x.TenantId, x.EventId,
+                x.ProviderNameLength, x.RegistrationNameLength
+            }).IsClustered(false);
+        });
     }
 
     /// <summary>
