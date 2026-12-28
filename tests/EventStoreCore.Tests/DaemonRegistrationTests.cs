@@ -1,4 +1,5 @@
 using EventStoreCore.Abstractions;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Time.Testing;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -116,12 +117,34 @@ public sealed class DaemonRegistrationTests
         Assert.Throws<ArgumentException>(() => options.Name(" "));
     }
 
+    [Theory]
+    [InlineData("outbox-subscription")]
+    [InlineData("projection")]
+    [InlineData("subscription")]
+    public void Healthy_tenant_does_not_clear_another_checkpoint_fault(string kind)
+    {
+        var monitor = new DaemonHealthMonitor();
+        var failed = CheckpointScopeKey.Tenant(Guid.Empty);
+        var other = CheckpointScopeKey.Tenant(Guid.NewGuid());
+        monitor.Fault<DbContext>("orders", kind, failed, "failed");
+        monitor.Heartbeat<DbContext>("orders", kind, other);
+        monitor.Heartbeat<DbContext>("orders", kind, CheckpointScopeKey.Global);
+
+        var report = monitor.CheckHealth(TimeSpan.FromMinutes(1));
+        Assert.Equal(DaemonHealthStatus.Unhealthy, report.Status);
+        Assert.Equal(3, report.Entries.Count);
+        Assert.Equal(Guid.Empty, Assert.Single(report.Entries, x => x.IsFaulted).TenantId);
+        Assert.Single(report.Entries, x => x.TenantId == null);
+        monitor.Heartbeat<DbContext>("orders", kind, failed);
+        Assert.Equal(DaemonHealthStatus.Healthy, monitor.CheckHealth(TimeSpan.FromMinutes(1)).Status);
+    }
+
     [Fact]
     public void HealthMonitorUsesInjectedTimeProviderForStallDetection()
     {
         var time = new FakeTimeProvider(new DateTimeOffset(2026, 7, 26, 10, 0, 0, TimeSpan.Zero));
         var monitor = new DaemonHealthMonitor(time);
-        monitor.Heartbeat("orders", "subscription");
+        monitor.Heartbeat<DbContext>("orders", "subscription", CheckpointScopeKey.Global);
 
         time.Advance(TimeSpan.FromMinutes(6));
 

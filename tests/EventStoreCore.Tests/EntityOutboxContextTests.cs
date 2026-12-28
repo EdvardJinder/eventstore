@@ -117,6 +117,77 @@ public sealed class EntityOutboxContextTests : IAsyncLifetime
         Assert.Equal([1, 2, 2, 1], _delivered);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Healthy_context_cannot_hide_a_dead_letter_even_after_restart(bool restart)
+    {
+        ServiceProvider CreateRoot()
+        {
+            var services = CreateServices();
+            AddBilling(services);
+            AddReports(services);
+            services.AddEntityOutboxDaemon<Billing>(o => o.MaxRetryAttempts = 1);
+            services.AddEntityOutboxDaemon<Reports>();
+            return Build(services);
+        }
+
+        await using var original = CreateRoot();
+        await SeedAsync(original);
+        await using (var seed = original.CreateAsyncScope())
+        {
+            var billing = seed.ServiceProvider.GetRequiredService<Billing>();
+            await billing.Set<DbOutboxMessage>().ExecuteUpdateAsync(
+                update => update.SetProperty(message => message.Data, "{"), _ct);
+        }
+        Assert.Equal(0, await DispatchAsync<Billing>(original));
+
+        await using var restarted = restart ? CreateRoot() : null;
+        var root = restarted ?? original;
+        if (restart) Assert.Equal(0, await DispatchAsync<Billing>(root));
+        Assert.Equal(1, await DispatchAsync<Reports>(root));
+
+        var monitor = root.GetRequiredService<DaemonHealthMonitor>();
+        var report = monitor.CheckHealth(TimeSpan.FromMinutes(1));
+        Assert.Equal(DaemonHealthStatus.Unhealthy, report.Status);
+        Assert.Equal(2, report.Entries.Count);
+        Assert.Equal(typeof(Billing).FullName, Assert.Single(report.Entries, x => x.IsFaulted).DbContextName);
+        Assert.Equal(typeof(Reports).FullName, Assert.Single(report.Entries, x => !x.IsFaulted).DbContextName);
+        Assert.All(report.Entries, x => Assert.Equal(Subscription, x.Identity));
+
+        await using var scope = root.CreateAsyncScope();
+        var manager = scope.ServiceProvider.GetRequiredService<EntityOutboxManager<Billing>>();
+        Assert.Equal(SubscriptionState.DeadLettered, (await manager.GetStatusAsync(Subscription, _ct))!.State);
+        await manager.SkipFailedEventAsync(Subscription, _ct);
+        Assert.Equal(0, await DispatchAsync<Billing>(root));
+        Assert.Equal(DaemonHealthStatus.Healthy, monitor.CheckHealth(TimeSpan.FromMinutes(1)).Status);
+    }
+
+    [Fact]
+    public async Task Empty_queue_does_not_clear_a_persisted_retryable_failure()
+    {
+        var services = CreateServices();
+        AddBilling(services);
+        services.AddEntityOutboxDaemon<Billing>();
+        await using var root = Build(services);
+        await using var seed = root.CreateAsyncScope();
+        var billing = seed.ServiceProvider.GetRequiredService<Billing>();
+        await billing.Database.EnsureCreatedAsync(_ct);
+        billing.Add(new DbOutboxSubscription
+        {
+            SubscriptionAssemblyQualifiedName = Subscription,
+            State = SubscriptionState.Faulted,
+            FailedEventSequence = 1,
+            LastError = "diagnostic trace"
+        });
+        await billing.SaveChangesAsync(_ct);
+
+        Assert.Equal(0, await DispatchAsync<Billing>(root));
+        var report = root.GetRequiredService<DaemonHealthMonitor>().CheckHealth(TimeSpan.FromMinutes(1));
+        Assert.Equal(DaemonHealthStatus.Unhealthy, report.Status);
+        Assert.Equal("Faulted", Assert.Single(report.Entries).LastError);
+    }
+
     [Fact]
     public async Task Application_defaults_are_preserved_and_are_not_used_for_dispatch()
     {

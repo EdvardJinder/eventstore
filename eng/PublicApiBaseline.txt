@@ -864,10 +864,12 @@ EventStoreCore|P:EventStoreCore.DaemonFaultNotification.OccurredAt
 EventStoreCore|P:EventStoreCore.DaemonFaultNotification.State
 EventStoreCore|P:EventStoreCore.DaemonFaultNotification.TenantId
 EventStoreCore|P:EventStoreCore.DaemonHealthEntry.DaemonKind
+EventStoreCore|P:EventStoreCore.DaemonHealthEntry.DbContextName
 EventStoreCore|P:EventStoreCore.DaemonHealthEntry.Identity
 EventStoreCore|P:EventStoreCore.DaemonHealthEntry.IsFaulted
 EventStoreCore|P:EventStoreCore.DaemonHealthEntry.LastError
 EventStoreCore|P:EventStoreCore.DaemonHealthEntry.LastHeartbeat
+EventStoreCore|P:EventStoreCore.DaemonHealthEntry.TenantId
 EventStoreCore|P:EventStoreCore.DaemonHealthReport.Entries
 EventStoreCore|P:EventStoreCore.DaemonHealthReport.Status
 EventStoreCore|P:EventStoreCore.DbContextExtensions.<G>$31ACC19CE081C796BC7AE2F44B832DEE.EventLog

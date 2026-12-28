@@ -1,3 +1,4 @@
+using EventStoreCore.Abstractions;
 using System.Collections.Concurrent;
 
 namespace EventStoreCore;
@@ -7,7 +8,9 @@ namespace EventStoreCore;
 /// </summary>
 public sealed class DaemonHealthMonitor
 {
-    private readonly ConcurrentDictionary<string, DaemonHealthEntry> _entries = new(StringComparer.Ordinal);
+    private readonly record struct HealthKey(Type Context, string Kind, string Identity, CheckpointScopeKey Scope);
+
+    private readonly ConcurrentDictionary<HealthKey, DaemonHealthEntry> _entries = new();
     private readonly TimeProvider _timeProvider;
 
     /// <summary>Creates a daemon health monitor.</summary>
@@ -26,7 +29,12 @@ public sealed class DaemonHealthMonitor
     {
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(stalledAfter, TimeSpan.Zero);
         var now = _timeProvider.GetUtcNow();
-        var entries = _entries.Values.OrderBy(entry => entry.Identity, StringComparer.Ordinal).ToArray();
+        var entries = _entries.Values
+            .OrderBy(entry => entry.Identity, StringComparer.Ordinal)
+            .ThenBy(entry => entry.DaemonKind, StringComparer.Ordinal)
+            .ThenBy(entry => entry.DbContextName, StringComparer.Ordinal)
+            .ThenBy(entry => entry.TenantId)
+            .ToArray();
         var status = entries.Any(entry => entry.IsFaulted)
             ? DaemonHealthStatus.Unhealthy
             : entries.Any(entry => now - entry.LastHeartbeat > stalledAfter)
@@ -35,27 +43,34 @@ public sealed class DaemonHealthMonitor
         return new DaemonHealthReport(status, entries);
     }
 
-    internal void Heartbeat(string identity, string daemonKind) =>
-        _entries.AddOrUpdate(
-            $"{daemonKind}:{identity}",
-            _ => new DaemonHealthEntry(identity, daemonKind, _timeProvider.GetUtcNow(), false, null),
-            (_, current) => current with
-            {
-                LastHeartbeat = _timeProvider.GetUtcNow(),
-                IsFaulted = false,
-                LastError = null
-            });
+    internal void Observe<TDbContext>(
+        string identity, string kind, CheckpointScopeKey scope, SubscriptionState state)
+    {
+        if (state is SubscriptionState.DeadLettered or SubscriptionState.Faulted)
+        {
+            // Persisted LastError can contain a stack trace. Only expose the state on restart.
+            Fault<TDbContext>(identity, kind, scope, state.ToString());
+        }
+        else
+        {
+            Heartbeat<TDbContext>(identity, kind, scope);
+        }
+    }
 
-    internal void Fault(string identity, string daemonKind, Exception exception) =>
-        _entries.AddOrUpdate(
-            $"{daemonKind}:{identity}",
-            _ => new DaemonHealthEntry(identity, daemonKind, _timeProvider.GetUtcNow(), true, exception.Message),
-            (_, current) => current with
-            {
-                LastHeartbeat = _timeProvider.GetUtcNow(),
-                IsFaulted = true,
-                LastError = exception.Message
-            });
+    internal void Heartbeat<TDbContext>(string identity, string kind, CheckpointScopeKey scope) =>
+        Record(new HealthKey(typeof(TDbContext), kind, identity, scope), false, null);
+
+    internal void Fault<TDbContext>(string identity, string kind, CheckpointScopeKey scope, string? error) =>
+        Record(new HealthKey(typeof(TDbContext), kind, identity, scope), true, error);
+
+    private void Record(HealthKey key, bool faulted, string? error)
+    {
+        _entries[key] = new DaemonHealthEntry(key.Identity, key.Kind, _timeProvider.GetUtcNow(), faulted, error)
+        {
+            DbContextName = key.Context.FullName ?? key.Context.Name,
+            TenantId = key.Scope.IsTenant ? key.Scope.TenantId : null
+        };
+    }
 }
 
 /// <summary>Overall daemon health state.</summary>
@@ -83,7 +98,7 @@ public sealed record DaemonHealthReport(
 /// </summary>
 /// <param name="Identity">The stable logical identity.</param>
 /// <param name="DaemonKind">The daemon kind.</param>
-/// <param name="LastHeartbeat">The latest observed successful activity.</param>
+/// <param name="LastHeartbeat">The latest observed heartbeat or fault.</param>
 /// <param name="IsFaulted">Whether the latest observed transition was a fault.</param>
 /// <param name="LastError">The latest fault message.</param>
 public sealed record DaemonHealthEntry(
@@ -91,4 +106,11 @@ public sealed record DaemonHealthEntry(
     string DaemonKind,
     DateTimeOffset LastHeartbeat,
     bool IsFaulted,
-    string? LastError);
+    string? LastError)
+{
+    /// <summary>Full name of the owning context type, when known.</summary>
+    public string? DbContextName { get; init; }
+
+    /// <summary>Tenant checkpoint identifier, or null for a global checkpoint.</summary>
+    public Guid? TenantId { get; init; }
+}

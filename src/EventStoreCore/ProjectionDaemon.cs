@@ -204,10 +204,14 @@ public sealed class ProjectionDaemon<TDbContext> : BackgroundService
                     break;
 
                 case ProjectionState.Paused:
+                    _serviceProvider.GetService<DaemonHealthMonitor>()?
+                        .Heartbeat<TDbContext>(projection.Name, "projection", checkpointScope);
                     _logger.LogDebug("Projection {Projection} is paused, skipping", projection.Name);
                     break;
 
                 case ProjectionState.Faulted:
+                    _serviceProvider.GetService<DaemonHealthMonitor>()?
+                        .Fault<TDbContext>(projection.Name, "projection", checkpointScope, status.State.ToString());
                     _logger.LogDebug("Projection {Projection} is faulted, requires manual intervention", projection.Name);
                     break;
             }
@@ -397,7 +401,7 @@ public sealed class ProjectionDaemon<TDbContext> : BackgroundService
 
         if (!headSequence.HasValue)
         {
-            _serviceProvider.GetService<DaemonHealthMonitor>()?.Heartbeat(projection.Name, "projection");
+            _serviceProvider.GetService<DaemonHealthMonitor>()?.Heartbeat<TDbContext>(projection.Name, "projection", checkpointScope);
             return false;
         }
 
@@ -490,7 +494,7 @@ public sealed class ProjectionDaemon<TDbContext> : BackgroundService
                 events.Count,
                 _timeProvider.GetElapsedTime(startedAt),
                 checkpointLag);
-            _serviceProvider.GetService<DaemonHealthMonitor>()?.Heartbeat(projection.Name, "projection");
+            _serviceProvider.GetService<DaemonHealthMonitor>()?.Heartbeat<TDbContext>(projection.Name, "projection", checkpointScope);
             return true;
         }
         catch (Exception ex)
@@ -602,6 +606,7 @@ public sealed class ProjectionDaemon<TDbContext> : BackgroundService
                     identity);
             }
         }
-        _serviceProvider.GetService<DaemonHealthMonitor>()?.Fault(identity, "projection", exception);
+        _serviceProvider.GetService<DaemonHealthMonitor>()?.Fault<TDbContext>(
+            identity, "projection", new CheckpointScopeKey(status.CheckpointScope, status.TenantId), exception.Message);
     }
 }

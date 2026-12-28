@@ -151,11 +151,8 @@ public sealed class EntityOutboxDaemon<TDbContext>(
         if (!CanProcess(checkpoint))
         {
             await dbContext.SaveChangesAsync(ct);
-            if (checkpoint.State == SubscriptionState.Paused)
-            {
-                serviceProvider.GetService<DaemonHealthMonitor>()?
-                    .Heartbeat(name, "outbox-subscription");
-            }
+            serviceProvider.GetService<DaemonHealthMonitor>()?
+                .Observe<TDbContext>(name, "outbox-subscription", checkpointScope, checkpoint.State);
             return 0;
         }
 
@@ -289,7 +286,7 @@ public sealed class EntityOutboxDaemon<TDbContext>(
             timeProvider.GetElapsedTime(startedAt),
             Math.Max(0, lag));
         serviceProvider.GetService<DaemonHealthMonitor>()?
-            .Heartbeat(name, "outbox-subscription");
+            .Observe<TDbContext>(name, "outbox-subscription", checkpointScope, checkpoint.State);
         return processed;
     }
 
@@ -431,6 +428,6 @@ public sealed class EntityOutboxDaemon<TDbContext>(
         }
 
         serviceProvider.GetService<DaemonHealthMonitor>()?
-            .Fault(identity, "outbox-subscription", exception);
+            .Fault<TDbContext>(identity, "outbox-subscription", checkpointScope, exception.Message);
     }
 }
