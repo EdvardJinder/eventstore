@@ -79,3 +79,19 @@ and the [checkpoint ordering requirements](../README.md#checkpoint-ordering-upgr
   supported extension point.
 - The generated `Events.Sequence` is the relational event primary key. Stream-version concurrency remains enforced by a unique `(StreamId, StreamType, TenantId, Version)` index.
 - EventStoreCore packages remain `net10.0`-only because their EF Core 10 dependency graph exposes only `net10.0` assets.
+
+## Verify release metadata locally
+
+Use the same version for compilation and packing. The SDK sets the product version
+(including source revision) and the numeric file version from this value.
+AssemblyVersion remains 1.0.0.0 so persisted type names keep resolving.
+
+```sh
+version=1.1.0
+dotnet build EventStoreCore.slnx -c Release -p:Version="$version" -p:GeneratePackageOnBuild=false
+dotnet pack EventStoreCore.slnx -c Release --no-build -p:Version="$version" -p:GeneratePackageOnBuild=false -o artifacts/packages
+pwsh -NoProfile -File ./eng/Validate-Packages.ps1 artifacts/packages
+```
+
+Use a fresh output directory for each version. The package check rejects mismatched
+DLL metadata, including a version passed only to pack after an earlier build.

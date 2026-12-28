@@ -31,12 +31,12 @@ jobs:
         run: dotnet restore
 
       - name: Build
-        run: dotnet build --configuration Release /p:GeneratePackageOnBuild=false
+        run: dotnet build --configuration Release /p:Version="$PACKAGE_VERSION" /p:GeneratePackageOnBuild=false
 
       - name: Pack
         run: >
           dotnet pack --configuration Release --no-build
-          /p:PackageVersion="$PACKAGE_VERSION"
+          /p:Version="$PACKAGE_VERSION"
           /p:ContinuousIntegrationBuild=true /p:GeneratePackageOnBuild=false -o ./artifacts
 
       - name: Validate package contents

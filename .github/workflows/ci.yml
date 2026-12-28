@@ -16,6 +16,9 @@ jobs:
     permissions:
       contents: read
 
+    env:
+      PACKAGE_VERSION: 1.0.0-ci.${{ github.run_number }}
+
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -31,13 +34,13 @@ jobs:
         run: dotnet restore EventStoreCore.slnx
 
       - name: Build
-        run: dotnet build EventStoreCore.slnx --configuration Release --no-restore /p:GeneratePackageOnBuild=false
+        run: dotnet build EventStoreCore.slnx --configuration Release --no-restore /p:Version="$PACKAGE_VERSION" /p:GeneratePackageOnBuild=false
 
       - name: Test
         run: dotnet test EventStoreCore.slnx --configuration Release --no-build --logger "trx;LogFileName=test-results.trx"
 
       - name: Pack
-        run: dotnet pack EventStoreCore.slnx --configuration Release --no-build /p:PackageVersion=1.0.0-ci.${{ github.run_number }} /p:ContinuousIntegrationBuild=true /p:GeneratePackageOnBuild=false -o artifacts/packages
+        run: dotnet pack EventStoreCore.slnx --configuration Release --no-build /p:Version="$PACKAGE_VERSION" /p:ContinuousIntegrationBuild=true /p:GeneratePackageOnBuild=false -o artifacts/packages
 
       - name: Validate package contents
         shell: pwsh
@@ -51,7 +54,7 @@ jobs:
         run: >
           dotnet build tests/EventStoreCore.PackageSmoke/EventStoreCore.PackageSmoke.csproj
           --configuration Release
-          /p:PackageVersion=1.0.0-ci.${{ github.run_number }}
+          /p:PackageVersion="$PACKAGE_VERSION"
           /p:RestoreAdditionalProjectSources=${{ github.workspace }}/artifacts/packages
 
       - name: Upload test results

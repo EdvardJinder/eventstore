@@ -32,6 +32,35 @@ $resolvedPackageDirectory = (Resolve-Path -LiteralPath $PackageDirectory).Path
 $packages = Get-ChildItem -LiteralPath $resolvedPackageDirectory -Filter "*.nupkg"
 $publicApi = [System.Collections.Generic.List[string]]::new()
 
+function Assert-AssemblyVersion($Archive, $AssemblyPath, $PackageName) {
+    $metadata = $Archive.GetEntry("$PackageName.nuspec").Open()
+    try {
+        $manifest = [xml]::new()
+        $manifest.Load($metadata)
+        $version = $manifest.package.metadata.version
+    }
+    finally {
+        $metadata.Dispose()
+    }
+
+    $path = [System.IO.Path]::GetTempFileName()
+    try {
+        [System.IO.Compression.ZipFileExtensions]::ExtractToFile($Archive.GetEntry($AssemblyPath), $path, $true)
+        $info = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($path)
+        $assembly = [System.Reflection.AssemblyName]::GetAssemblyName($path)
+        $product = $info.ProductVersion.Split('+')[0]
+        $numeric = [version]($version.Split('-')[0].Split('+')[0])
+        $file = [version]::new($numeric.Major, $numeric.Minor, $numeric.Build, [Math]::Max(0, $numeric.Revision))
+        if ($product -cne $version.Split('+')[0] -or $info.FileVersion -ne $file.ToString() -or
+            $assembly.Version.ToString() -ne '1.0.0.0') {
+            throw "$PackageName $version has unexpected DLL versions. Product $product, file $($info.FileVersion), assembly $($assembly.Version). Build and pack with the same Version."
+        }
+    }
+    finally {
+        [System.IO.File]::Delete($path)
+    }
+}
+
 foreach ($expectedPackage in $expectedPackages) {
     $matches = @($packages | Where-Object {
         $_.BaseName -match "^$([Regex]::Escape($expectedPackage))\.\d"
@@ -62,6 +91,8 @@ foreach ($expectedPackage in $expectedPackages) {
         if ($entries -notcontains "README.md") {
             throw "Package '$expectedPackage' is missing its package README."
         }
+
+        Assert-AssemblyVersion $archive $assemblyPath $expectedPackage
 
         $documentationEntry = $archive.GetEntry($documentationPath)
         $documentationStream = $documentationEntry.Open()
