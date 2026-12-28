@@ -8,6 +8,11 @@ namespace EventStoreCore;
 /// <summary>
 /// Implementation of <see cref="ISubscriptionManager"/> for managing subscription state and replay operations.
 /// </summary>
+/// <remarks>
+/// Pause, resume, retry, skip and replay acquire the worker's subscription lock
+/// for the selected checkpoint scope before reading or updating its state.
+/// Run these operations outside the subscription's own handler.
+/// </remarks>
 /// <typeparam name="TDbContext">The DbContext type.</typeparam>
 public sealed class SubscriptionManager<TDbContext> : ISubscriptionManager
     where TDbContext : DbContext
@@ -153,8 +158,16 @@ public sealed class SubscriptionManager<TDbContext> : ISubscriptionManager
         return PauseAsync(subscriptionName, CheckpointScopeKey.Tenant(tenantId), ct);
     }
 
+    private ValueTask<IDistributedSynchronizationHandle> AcquireLockAsync(
+        string subscriptionName,
+        CheckpointScopeKey checkpointScope,
+        CancellationToken ct) =>
+        _lockProvider.AcquireLockAsync(
+            $"{subscriptionName}{checkpointScope.LockSuffix}", cancellationToken: ct);
+
     private async Task PauseAsync(string subscriptionName, CheckpointScopeKey checkpointScope, CancellationToken ct)
     {
+        await using var lockHandle = await AcquireLockAsync(subscriptionName, checkpointScope, ct);
         var status = await GetExistingStatusAsync(subscriptionName, checkpointScope, ct);
 
         if (status.State is SubscriptionState.Faulted or SubscriptionState.DeadLettered)
@@ -190,6 +203,7 @@ public sealed class SubscriptionManager<TDbContext> : ISubscriptionManager
 
     private async Task ResumeAsync(string subscriptionName, CheckpointScopeKey checkpointScope, CancellationToken ct)
     {
+        await using var lockHandle = await AcquireLockAsync(subscriptionName, checkpointScope, ct);
         var status = await GetExistingStatusAsync(subscriptionName, checkpointScope, ct);
 
         if (status.State != SubscriptionState.Paused)
@@ -223,6 +237,7 @@ public sealed class SubscriptionManager<TDbContext> : ISubscriptionManager
         CheckpointScopeKey checkpointScope,
         CancellationToken ct)
     {
+        await using var lockHandle = await AcquireLockAsync(subscriptionName, checkpointScope, ct);
         var status = await GetExistingStatusAsync(subscriptionName, checkpointScope, ct);
 
         if (status.State is not (SubscriptionState.Faulted or SubscriptionState.DeadLettered))
@@ -257,6 +272,7 @@ public sealed class SubscriptionManager<TDbContext> : ISubscriptionManager
         CheckpointScopeKey checkpointScope,
         CancellationToken ct)
     {
+        await using var lockHandle = await AcquireLockAsync(subscriptionName, checkpointScope, ct);
         var status = await GetExistingStatusAsync(subscriptionName, checkpointScope, ct);
 
         if (status.State is not (SubscriptionState.Faulted or SubscriptionState.DeadLettered) || !status.FailedEventSequence.HasValue)
@@ -367,8 +383,7 @@ public sealed class SubscriptionManager<TDbContext> : ISubscriptionManager
             throw new InvalidOperationException($"Subscription '{subscriptionName}' is not registered.");
         }
 
-        var lockName = $"{subscriptionName}{checkpointScope.LockSuffix}";
-        await using var lockHandle = await _lockProvider.AcquireLockAsync(lockName, cancellationToken: ct);
+        await using var lockHandle = await AcquireLockAsync(subscriptionName, checkpointScope, ct);
 
         var record = await _dbContext.Set<DbSubscription>()
             .LoadForUpdateAsync(subscriptionName, checkpointScope, ct);

@@ -39,6 +39,11 @@ To rename an existing registration without replaying it:
 Logical names must be unique; duplicate registrations fail during configuration or daemon startup. The same
 name is used for checkpoints, distributed locks, status APIs, logs, traces, and metrics.
 
+Run stream subscription management operations outside the subscription's own handler.
+Pause, resume, retry, skip and replay wait for the worker's lock for that name and checkpoint
+scope, then check the current state before saving. Upgrade all workers and administrators to
+use the same lock provider before relying on this ordering.
+
 Entity-outbox subscriptions follow the same identity rule:
 
 ```csharp
