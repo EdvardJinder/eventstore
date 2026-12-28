@@ -103,6 +103,20 @@ Persisted filters are evaluated before materialization, so excluded unknown even
 Matching unknown events retain the existing policy: `HandlesAll` fails by default, `IgnoreUnknown` skips, and
 an explicit `Handles<T>` allow-list skips an unresolvable CLR type because it cannot match that list.
 
+An event is known when its logical name, alias, registered upcaster or stored CLR type resolves.
+If schema conversion or deserialization then fails, even `IgnoreUnknown` and `Handles<T>` surface the
+error. Inline projections abort `SaveChanges` or `SaveChangesAsync`. Eventual projections roll back the
+entire batch and record `Faulted`, `LastError` and `FailedEventSequence`. The checkpoint stays at the
+last committed position, which may be several events before the failure.
+
+After correcting the registration, upcaster or serializer, call
+`IProjectionManager.RetryFailedEventAsync` to replay from that checkpoint for an eventual projection.
+An inline projection reads all matching streams before applying any changes to its snapshots. If other
+interceptors have already changed tracked entities, use a fresh context for the retry.
+
+Older versions could silently advance past a known event that failed to load. Upgrading does not rewind
+those checkpoints. Check the affected read models against the event log and rebuild them if needed.
+
 ## Telemetry and time
 
 Daemons use the DI-provided `TimeProvider` when available, falling back to `TimeProvider.System`. They publish

@@ -110,7 +110,7 @@ public sealed class ProjectionDaemon<TDbContext> : BackgroundService
     /// </summary>
     /// <param name="projection">The projection registration.</param>
     /// <param name="ct">Cancellation token.</param>
-    private async Task ProcessProjectionAsync(ProjectionRegistration projection, CancellationToken ct)
+    internal async Task ProcessProjectionAsync(ProjectionRegistration projection, CancellationToken ct)
     {
         var checkpointScopes = await GetCheckpointScopesAsync(projection.Name, ct);
 
@@ -417,17 +417,12 @@ public sealed class ProjectionDaemon<TDbContext> : BackgroundService
         {
             foreach (var dbEvent in events)
             {
-                IEvent @event;
-                try
-                {
-                    @event = dbEvent.ToEvent(registry, serializer);
-                }
-                catch (EventMaterializationException ex) when (projection.Options.ShouldIgnoreUnknown)
+                var @event = dbEvent.ToEvent(registry, serializer, projection.Options.ShouldIgnoreUnknown);
+                if (@event is null)
                 {
                     _logger.LogDebug(
-                        ex,
-                        "Skipping unresolvable event at sequence {Sequence} for projection {Projection}",
-                        dbEvent.Sequence, projection.Name);
+                        "Skipping unresolvable event type {TypeName} at sequence {Sequence} for projection {Projection}",
+                        dbEvent.TypeName, dbEvent.Sequence, projection.Name);
                     status.Position = dbEvent.Sequence;
                     continue;
                 }
@@ -492,16 +487,18 @@ public sealed class ProjectionDaemon<TDbContext> : BackgroundService
         }
         catch (Exception ex)
         {
+            // Release the batch's write lock before a separate context records the fault.
+            if (dbContext.Database.CurrentTransaction == transaction)
+            {
+                await transaction.RollbackAsync(CancellationToken.None);
+            }
+
+            var failedSequence = events.FirstOrDefault(e => e.Sequence > status.Position)?.Sequence;
             _logger.LogError(ex,
                 "Error processing event at sequence {Sequence} for projection {Projection}",
-                status.Position + 1, projection.Name);
+                failedSequence, projection.Name);
 
-            // Mark projection as faulted
-            status.State = ProjectionState.Faulted;
-            status.LastError = ex.ToString();
-            status.FailedEventSequence = events.FirstOrDefault(e => e.Sequence > status.Position)?.Sequence;
-
-            // Save status in a new context to avoid transaction issues
+            // Keep the last committed checkpoint, excluding any progress from this batch.
             using var errorScope = _serviceProvider.CreateScope();
             var errorContext = errorScope.ServiceProvider.GetRequiredService<TDbContext>();
             var errorStatus = await errorContext.Set<DbProjectionStatus>()
@@ -510,10 +507,10 @@ public sealed class ProjectionDaemon<TDbContext> : BackgroundService
                     s.CheckpointScope == status.CheckpointScope &&
                     s.TenantId == status.TenantId,
                     ct);
-            
+
             errorStatus.State = ProjectionState.Faulted;
             errorStatus.LastError = ex.ToString();
-            errorStatus.FailedEventSequence = status.FailedEventSequence;
+            errorStatus.FailedEventSequence = failedSequence;
             await errorContext.SaveChangesAsync(ct);
             EventStoreDaemonDiagnostics.Failed(projection.Name, "projection");
             await PublishFaultAsync(

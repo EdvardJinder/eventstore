@@ -83,7 +83,10 @@ public sealed class ProjectionInterceptor<TProjection, TSnapshot> : SaveChangesI
         var serializer = _serviceProvider.GetService<IEventStoreSerializer>()
             ?? new SystemTextJsonEventStoreSerializer();
         var checkpointedEvents = new List<DbEvent>();
+        var resolvedStreams = new List<List<IEvent>>();
 
+        // Resolve every stream before evolving any snapshots. A later payload failure must
+        // leave this projection safe to retry in the same change tracker.
         foreach (var stream in streams)
         {
             var dbEventEntries = db.ChangeTracker.Entries<DbEvent>()
@@ -94,49 +97,37 @@ public sealed class ProjectionInterceptor<TProjection, TSnapshot> : SaveChangesI
                 .OrderBy(e => e.Entity.Version)
                 .ToArray();
 
-            var resolvedEvents = new List<(Microsoft.EntityFrameworkCore.ChangeTracking.EntityEntry<DbEvent> Entry, IEvent Event)>();
-
+            var resolvedEvents = new List<IEvent>();
             foreach (var entry in dbEventEntries)
             {
+                checkpointedEvents.Add(entry.Entity);
                 if (!_options.MatchesPersisted(entry.Entity))
                 {
-                    checkpointedEvents.Add(entry.Entity);
                     continue;
                 }
 
-                IEvent resolved;
-                try
+                var resolved = entry.Entity.ToEvent(registry, serializer, _options.ShouldIgnoreUnknown);
+                if (resolved is not null && _options.IsHandled(resolved.EventType))
                 {
-                    resolved = entry.Entity.ToEvent(registry, serializer);
+                    resolvedEvents.Add(resolved);
                 }
-                catch (EventMaterializationException) when (_options.ShouldIgnoreUnknown)
-                {
-                    checkpointedEvents.Add(entry.Entity);
-                    continue;
-                }
-
-                if (!_options.IsHandled(resolved.EventType))
-                {
-                    checkpointedEvents.Add(entry.Entity);
-                    continue;
-                }
-
-                resolvedEvents.Add((entry, resolved));
             }
 
-            if (resolvedEvents.Count == 0)
+            if (resolvedEvents.Count > 0)
             {
-                continue;
+                resolvedStreams.Add(resolvedEvents);
             }
+        }
 
+        foreach (var resolvedEvents in resolvedStreams)
+        {
             using var scope = _serviceProvider.CreateScope();
             var projectionContext = new ProjectionContext(db, scope.ServiceProvider);
 
-            foreach (var item in resolvedEvents.OrderBy(e => e.Event.Version))
+            foreach (var @event in resolvedEvents)
             {
-                var keySelector = _options.GetKeySelector(item.Event.EventType);
-
-                var key = keySelector((IEvent<object>)item.Event);
+                var keySelector = _options.GetKeySelector(@event.EventType);
+                var key = keySelector((IEvent<object>)@event);
 
                 var snaphost = await db
                     .Set<TSnapshot>()
@@ -145,15 +136,13 @@ public sealed class ProjectionInterceptor<TProjection, TSnapshot> : SaveChangesI
                 if (snaphost is null)
                 {
                     snaphost = new TSnapshot();
-                    await TProjection.Evolve(snaphost, item.Event, projectionContext, cancellationToken);
+                    await TProjection.Evolve(snaphost, @event, projectionContext, cancellationToken);
                     db.Add(snaphost);
                 }
                 else
                 {
-                    await TProjection.Evolve(snaphost, item.Event, projectionContext, cancellationToken);
+                    await TProjection.Evolve(snaphost, @event, projectionContext, cancellationToken);
                 }
-
-                checkpointedEvents.Add(item.Entry.Entity);
             }
         }
 
