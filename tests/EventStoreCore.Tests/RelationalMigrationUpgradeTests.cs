@@ -13,7 +13,7 @@ using SqlServerExtensions = EventStoreCore.SqlServer.ModelBuilderExtensions;
 
 namespace EventStoreCore.Tests;
 
-public sealed class RelationalMigrationUpgradeTests :
+public sealed partial class RelationalMigrationUpgradeTests :
     IClassFixture<PostgresFixture>,
     IClassFixture<SqlServerFixture>
 {
@@ -591,7 +591,7 @@ public sealed class RelationalMigrationUpgradeTests :
             modelBuilder.Entity<DbEvent>().Property(e => e.Data).HasColumnType("jsonb");
             modelBuilder.Entity<DbEvent>().Property(e => e.Headers).HasColumnType("jsonb");
             modelBuilder.Entity<DbSnapshot>().Property(e => e.Data).HasColumnType("jsonb");
-            PostgresExtensions.UseEntityOutbox(modelBuilder);
+            ConfigureBetaOutbox(modelBuilder, postgres: true);
         }
     }
 
@@ -622,7 +622,7 @@ public sealed class RelationalMigrationUpgradeTests :
         {
             // Both previous schemas indexed (TypeName, Sequence) on SQL Server.
             ModelBuilderExtensions.ConfigureEventStoreModel(modelBuilder);
-            SqlServerExtensions.UseEntityOutbox(modelBuilder);
+            ConfigureBetaOutbox(modelBuilder, postgres: false);
         }
     }
 

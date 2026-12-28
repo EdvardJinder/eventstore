@@ -264,6 +264,11 @@ internal static class ModelBuilderExtensions
     }
 
     internal static void ConfigureEntityOutboxModel(ModelBuilder modelBuilder)
+        => ConfigureEntityOutboxModel(modelBuilder, entity => entity.HasIndex(m => new { m.TypeName, m.Sequence }));
+
+    internal static void ConfigureEntityOutboxModel(
+        ModelBuilder modelBuilder,
+        Action<EntityTypeBuilder<DbOutboxMessage>> configureEventTypeIndex)
     {
         modelBuilder.Entity<DbOutboxMessage>(entity =>
         {
@@ -294,7 +299,7 @@ internal static class ModelBuilderExtensions
 
             entity.HasIndex(message => message.TenantId);
             entity.HasIndex(message => new { message.TenantId, message.Sequence });
-            entity.HasIndex(message => new { message.TypeName, message.Sequence });
+            configureEventTypeIndex(entity);
         });
 
         modelBuilder.Entity<DbOutboxSubscription>(entity =>

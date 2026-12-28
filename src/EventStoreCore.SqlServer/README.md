@@ -87,3 +87,17 @@ and the migration would fail for longer names.
   `IX_Events_TypeName_Sequence`, widens `TypeName` to `nvarchar(max)`, and
   creates the new index. Check for values over 900 bytes with
   `DATALENGTH(TypeName)` before any downgrade to `nvarchar(450)`.
+
+## Upgrading the entity outbox
+
+The optional `UseEntityOutbox()` model stores full logical names in
+`OutboxMessages.TypeName` as `nvarchar(max)`. When upgrading from the beta,
+generate an EF Core migration that drops `IX_OutboxMessages_TypeName_Sequence`,
+widens `TypeName` from `nvarchar(450)` to `nvarchar(max)`, and creates
+`IX_OutboxMessages_Sequence` on `(Sequence) INCLUDE (TypeName)`. Apply it
+before saving long names. The old column can reject a message and roll back
+the entire entity save.
+
+Keep existing messages, sequence values and subscription checkpoints intact.
+Check for `DATALENGTH(TypeName) > 900` in `OutboxMessages` before any downgrade
+that would restore the old column width.

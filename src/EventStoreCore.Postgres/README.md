@@ -90,5 +90,16 @@ PostgreSQL checks the full name for equality. The
 [hash index](https://www.postgresql.org/docs/17/hash-index.html) does not
 provide sequence order. For frequent event types, PostgreSQL may scan the
 sequence range instead. Check query plans with a representative distribution
-of names. This change applies only to the event log. The optional entity
-outbox has a separate index.
+of names.
+
+## Upgrading the entity outbox
+
+The optional `UseEntityOutbox()` model stores full logical names in
+`OutboxMessages.TypeName` as `text`. When upgrading from the beta, generate an
+EF Core migration that drops the `IX_OutboxMessages_TypeName_Sequence` B-tree
+and creates `IX_OutboxMessages_TypeName` using `hash ("TypeName")`. Apply it
+before saving long names. The old index can reject a message and roll back
+the entire entity save.
+
+Keep existing messages, sequence values and subscription checkpoints intact.
+Test a downgrade against the names in the table before recreating the B-tree.

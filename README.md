@@ -65,7 +65,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
 }
 ```
 
-When the same context also hosts EventStoreCore streams, call both `UseEventStore()` and `UseEntityOutbox()`. Outbox tables remain opt-in so existing event-store applications do not acquire a schema migration merely by upgrading.
+When the same context also hosts EventStoreCore streams, call both `UseEventStore()` and `UseEntityOutbox()`.
+Only `UseEntityOutbox()` adds the outbox tables. The event store has its own migration requirements.
 
 Register capture rules independently of `AddEventStore`:
 
@@ -223,7 +224,12 @@ database transaction open while invoking a handler. Checkpoints are persisted
 after successful delivery, so a crash between delivery and checkpointing can
 redeliver the event and handlers must remain idempotent.
 
-Add migrations for the `OutboxMessages` and `OutboxSubscriptions` tables after enabling the feature.
+Add an application migration for `OutboxMessages` and `OutboxSubscriptions` after
+enabling the feature. If you already use the beta outbox, generate and apply a
+migration for the new `OutboxMessages.TypeName` index before registering long
+event names. See the [PostgreSQL](src/EventStoreCore.Postgres/README.md#upgrading-the-entity-outbox)
+and [SQL Server](src/EventStoreCore.SqlServer/README.md#upgrading-the-entity-outbox)
+upgrade notes. SQLite keeps its existing index.
 
 ## Inline domain event handlers
 
