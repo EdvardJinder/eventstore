@@ -250,7 +250,7 @@ public class ProviderModelConfigurationTests
         options.IncludeStream(Guid.NewGuid());
         options.IncludeTenant(Guid.NewGuid());
 
-        var sql = options.ApplyPersistedFilters(context.Set<DbEvent>())
+        var sql = options.ApplyPersistedFilters(context.Set<DbEvent>(), context)
             .OrderBy(@event => @event.Sequence)
             .Take(25)
             .ToQueryString();
