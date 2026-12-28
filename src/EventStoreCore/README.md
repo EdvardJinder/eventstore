@@ -62,6 +62,23 @@ default `IOutboxSubscriptionManager` uses the first registered daemon's
 context. Inject the scoped `EntityOutboxManager<TDbContext>` to inspect,
 pause or replay subscriptions for a specific daemon.
 
+## Outbox replay and cleanup
+
+A scoped manager can be reused after another worker has advanced or faulted
+the subscription. Under the subscription lock, the manager refreshes the
+checkpoint before changing it, including when the context defaults to
+`NoTracking`. Unrelated application edits remain pending. Save or discard
+local edits to that same checkpoint before using the manager.
+
+`IOutboxReader.CleanupAsync` waits for all registered subscriptions to have
+checkpoints and limits deletion to the slowest persisted position. The
+database checks the limit again in the delete statement. A replay committed
+before that statement rewinds the limit, including a replay in another
+process. Run cleanup with the default transaction settings so the statement
+can see newly committed checkpoints. An existing snapshot transaction may
+still see older positions. Replay only covers retained messages. Once
+cleanup has deleted messages, resetting the checkpoint cannot restore them.
+
 ## Inline event handlers
 
 Use `AddInlineEventHandlers<TDbContext>` for local domain reactions that must be

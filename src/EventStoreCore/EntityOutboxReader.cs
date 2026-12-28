@@ -58,8 +58,8 @@ internal sealed class EntityOutboxReader<TDbContext>(
             throw new ArgumentOutOfRangeException(nameof(throughSequence));
         }
 
-        var checkpoints = await dbContext.Set<DbOutboxSubscription>()
-            .AsNoTracking()
+        var subscriptions = dbContext.Set<DbOutboxSubscription>().AsNoTracking();
+        var checkpoints = await subscriptions
             .Select(subscription => new
             {
                 subscription.SubscriptionAssemblyQualifiedName,
@@ -101,11 +101,13 @@ internal sealed class EntityOutboxReader<TDbContext>(
             return 0;
         }
 
-        var safeSequence = Math.Min(
-            throughSequence,
-            checkpoints.Min(checkpoint => checkpoint.Sequence));
+        // A replay can rewind an existing checkpoint or create a new one after
+        // the registration checks. Evaluate the minimum position in DELETE
+        // itself. MIN returns NULL if the last checkpoint has disappeared.
+        var safeSequence = Math.Min(throughSequence, checkpoints.Min(checkpoint => checkpoint.Sequence));
         return await dbContext.Set<DbOutboxMessage>()
-            .Where(message => message.Sequence <= safeSequence)
+            .Where(message => message.Sequence <= safeSequence &&
+                message.Sequence <= subscriptions.Min(subscription => (long?)subscription.Sequence))
             .ExecuteDeleteAsync(ct);
     }
 
