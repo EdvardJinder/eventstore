@@ -8,6 +8,24 @@ namespace EventStoreCore.Tests;
 
 public sealed class EntityOutboxDaemonOperationalTests
 {
+    [Theory]
+    [InlineData(QueryTrackingBehavior.NoTracking)]
+    [InlineData(QueryTrackingBehavior.NoTrackingWithIdentityResolution)]
+    public async Task Tracking_default_does_not_redeliver_the_second_outbox_batch(QueryTrackingBehavior tracking)
+    {
+        await using var fixture = await Fixture.CreateAsync(services =>
+            services.AddOutboxSubscription<RecordingSubscription>(o => o.Name = "orders"), tracking);
+        for (var i = 0; i < 2; i++)
+        {
+            await fixture.AddMessageAsync(Guid.Empty, "order_added", typeof(OrderAdded).AssemblyQualifiedName!,
+                typeof(Order).AssemblyQualifiedName!);
+            Assert.Equal(1, await fixture.ProcessAsync());
+        }
+
+        Assert.Equal(0, await fixture.ProcessAsync());
+        Assert.Equal([1L, 2L], fixture.Provider.GetRequiredService<RecordingSink>().Events.Select(e => e.Sequence));
+    }
+
     [Fact]
     public async Task Typed_filters_advance_checkpoint_and_handlers_are_scoped_without_an_ambient_transaction()
     {
@@ -166,14 +184,15 @@ public sealed class EntityOutboxDaemonOperationalTests
         internal ServiceProvider Provider { get; }
 
         internal static async Task<Fixture> CreateAsync(
-            Action<IServiceCollection> configure)
+            Action<IServiceCollection> configure,
+            QueryTrackingBehavior tracking = QueryTrackingBehavior.TrackAll)
         {
             var connection = new SqliteConnection("Data Source=:memory:");
             await connection.OpenAsync(TestContext.Current.CancellationToken);
             var services = new ServiceCollection();
             services.AddLogging();
             services.AddSingleton<RecordingSink>();
-            services.AddDbContext<OutboxDbContext>(options => options.UseSqlite(connection));
+            services.AddDbContext<OutboxDbContext>(options => options.UseSqlite(connection).UseQueryTrackingBehavior(tracking));
             services.AddEntityOutbox<OutboxDbContext>(_ => { });
             configure(services);
             services.AddEntityOutboxDaemon<OutboxDbContext>(

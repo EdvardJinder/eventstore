@@ -129,19 +129,17 @@ public sealed class ProjectionInterceptor<TProjection, TSnapshot> : SaveChangesI
                 var keySelector = _options.GetKeySelector(@event.EventType);
                 var key = keySelector((IEvent<object>)@event);
 
-                var snaphost = await db
-                    .Set<TSnapshot>()
-                    .FindAsync([key], cancellationToken);
+                var snapshot = await ProjectionSnapshots.FindAsync<TSnapshot>(db, key, cancellationToken);
 
-                if (snaphost is null)
+                if (snapshot is null)
                 {
-                    snaphost = new TSnapshot();
-                    await TProjection.Evolve(snaphost, @event, projectionContext, cancellationToken);
-                    db.Add(snaphost);
+                    snapshot = new TSnapshot();
+                    await TProjection.Evolve(snapshot, @event, projectionContext, cancellationToken);
+                    db.Add(snapshot);
                 }
                 else
                 {
-                    await TProjection.Evolve(snaphost, @event, projectionContext, cancellationToken);
+                    await TProjection.Evolve(snapshot, @event, projectionContext, cancellationToken);
                 }
             }
         }
@@ -194,6 +192,7 @@ public sealed class ProjectionInterceptor<TProjection, TSnapshot> : SaveChangesI
             var statusSet = db.Set<DbProjectionStatus>();
             var status = await statusSet
                 .WithName(_projectionName)
+                .AsTracking()
                 .FirstOrDefaultAsync(s =>
                     s.CheckpointScope == CheckpointScope.Global &&
                     s.TenantId == Guid.Empty,

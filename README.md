@@ -342,6 +342,11 @@ Inline projections should therefore be:
 
 Avoid network calls, message publishing, HTTP requests, and other remote side effects in inline projections. Inline projections can be retried, rolled back, or skipped during rebuild flows, so external side effects belong in subscriptions or eventual projections instead.
 
+Daemon checkpoint writes and projection updates use tracked entities even when the application
+defaults to `NoTracking` or `NoTrackingWithIdentityResolution`. The context's default is unchanged.
+Queries in your own handlers still follow your configuration. Use `AsTracking()` when modifying
+entities loaded by those queries.
+
 Subscriptions and eventual projections are at-least-once. Consumers should use `EventId` as a stable deduplication key when replay or retry can redeliver an event.
 
 ## Projection filtering

@@ -249,6 +249,7 @@ public sealed class ProjectionDaemon<TDbContext> : BackgroundService
     {
         var status = await dbContext.Set<DbProjectionStatus>()
             .WithName(projection.Name)
+            .AsTracking()
             .FirstOrDefaultAsync(s => s.CheckpointScope == checkpointScope.Scope && s.TenantId == checkpointScope.TenantId, ct);
 
 
@@ -511,6 +512,7 @@ public sealed class ProjectionDaemon<TDbContext> : BackgroundService
             var errorContext = errorScope.ServiceProvider.GetRequiredService<TDbContext>();
             var errorStatus = await errorContext.Set<DbProjectionStatus>()
                 .WithName(projection.Name)
+                .AsTracking()
                 .FirstAsync(s => s.CheckpointScope == status.CheckpointScope && s.TenantId == status.TenantId, ct);
 
             errorStatus.State = ProjectionState.Faulted;

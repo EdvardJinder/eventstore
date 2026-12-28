@@ -19,6 +19,88 @@ public sealed class ProjectionMaterializationTests : IAsyncLifetime
     public async ValueTask InitializeAsync() => await _connection.OpenAsync(_ct);
     public ValueTask DisposeAsync() => _connection.DisposeAsync();
 
+    [Fact]
+    public async Task Reused_manager_sees_a_resume_by_another_scope()
+    {
+        await using var services = BuildServices(ProjectionMode.Eventual, typed: true);
+        await using var scope = services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<Store>();
+        await db.Database.EnsureCreatedAsync(_ct);
+        AddStream(db, Row());
+        await db.SaveChangesAsync(_ct);
+        await PollAsync(services);
+
+        var manager = scope.ServiceProvider.GetRequiredService<IProjectionManager>();
+        await manager.PauseAsync("work-view", _ct);
+        await using (var other = services.CreateAsyncScope())
+        {
+            await other.ServiceProvider.GetRequiredService<IProjectionManager>().ResumeAsync("work-view", _ct);
+        }
+
+        await manager.PauseAsync("work-view", _ct);
+        Assert.Equal(ProjectionState.Paused, await db.Set<DbProjectionStatus>().Select(x => x.State).SingleAsync(_ct));
+    }
+
+    [Theory]
+    [InlineData(ProjectionMode.Eventual, QueryTrackingBehavior.NoTracking)]
+    [InlineData(ProjectionMode.Eventual, QueryTrackingBehavior.NoTrackingWithIdentityResolution)]
+    [InlineData(ProjectionMode.Inline, QueryTrackingBehavior.NoTracking)]
+    [InlineData(ProjectionMode.Inline, QueryTrackingBehavior.NoTrackingWithIdentityResolution)]
+    public async Task Tracking_default_preserves_existing_views_and_position(
+        ProjectionMode mode, QueryTrackingBehavior tracking)
+    {
+        await using var services = BuildServices(mode, typed: true, tracking: tracking);
+        var streamId = Guid.NewGuid();
+        for (var i = 1; i <= 2; i++)
+        {
+            await using var write = services.CreateAsyncScope();
+            var db = write.ServiceProvider.GetRequiredService<Store>();
+            await db.Database.EnsureCreatedAsync(_ct);
+            if (i == 1)
+            {
+                db.Streams.StartStream(streamId, events: [new Work(), new Work()]);
+            }
+            else
+            {
+                var stream = await db.Set<DbStream>().AsTracking().SingleAsync(_ct);
+                var next = Row();
+                next.Version = ++stream.CurrentVersion;
+                stream.Events.Add(next);
+            }
+
+            await db.SaveChangesAsync(_ct);
+            Assert.Equal(tracking, db.ChangeTracker.QueryTrackingBehavior);
+            if (mode == ProjectionMode.Eventual) await PollAsync(services);
+        }
+
+        await using var check = services.CreateAsyncScope();
+        var store = check.ServiceProvider.GetRequiredService<Store>();
+        Assert.Equal(3, await store.Set<View>().Select(x => x.Count).SingleAsync(_ct));
+        Assert.Equal(3, await store.Set<DbProjectionStatus>().Select(x => x.Position).SingleAsync(_ct));
+        if (mode == ProjectionMode.Eventual)
+        {
+            await check.ServiceProvider.GetRequiredService<IProjectionManager>().PauseAsync("work-view", _ct);
+            Assert.Equal(ProjectionState.Paused, await store.Set<DbProjectionStatus>().Select(x => x.State).SingleAsync(_ct));
+        }
+    }
+
+    [Theory]
+    [InlineData(QueryTrackingBehavior.NoTracking)]
+    [InlineData(QueryTrackingBehavior.NoTrackingWithIdentityResolution)]
+    public async Task Tracking_default_does_not_hide_projection_fault(QueryTrackingBehavior tracking)
+    {
+        await using var services = BuildServices(ProjectionMode.Eventual, typed: true, tracking: tracking);
+        await using var scope = services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<Store>();
+        await db.Database.EnsureCreatedAsync(_ct);
+        AddStream(db, Row("work", 2, "{"));
+        await db.SaveChangesAsync(_ct);
+        await Assert.ThrowsAsync<EventMaterializationException>(() => PollAsync(services));
+        var status = await db.Set<DbProjectionStatus>().AsNoTracking().SingleAsync(_ct);
+        Assert.Equal(ProjectionState.Faulted, status.State);
+        Assert.Equal(1, status.FailedEventSequence);
+    }
+
     [Theory]
     [InlineData("work", 1, "{}", true, "No schema upcaster")]
     [InlineData("work", 3, "{}", false, "newer than configured")]
@@ -153,7 +235,8 @@ public sealed class ProjectionMaterializationTests : IAsyncLifetime
         Assert.Equal(1, await db.Set<View>().Select(x => x.Count).SingleAsync(_ct));
     }
 
-    private ServiceProvider BuildServices(ProjectionMode mode, bool typed, Func<string, string>? upcast = null)
+    private ServiceProvider BuildServices(ProjectionMode mode, bool typed, Func<string, string>? upcast = null,
+        QueryTrackingBehavior tracking = QueryTrackingBehavior.TrackAll)
     {
         var locks = Substitute.For<IDistributedLockProvider>();
         var gate = Substitute.For<IDistributedLock>();
@@ -165,7 +248,7 @@ public sealed class ProjectionMaterializationTests : IAsyncLifetime
         return new ServiceCollection()
             .AddLogging()
             .AddSingleton(_observer)
-            .AddDbContext<Store>(o => o.UseSqlite(_connection.ConnectionString))
+            .AddDbContext<Store>(o => o.UseSqlite(_connection.ConnectionString).UseQueryTrackingBehavior(tracking))
             .AddEventStore(builder =>
             {
                 builder.ExistingDbContext<Store>();

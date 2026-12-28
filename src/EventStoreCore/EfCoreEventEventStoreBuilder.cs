@@ -136,8 +136,7 @@ internal sealed class EfCoreEventEventStoreBuilder<TDbContext>(
         Func<DbContext, object, CancellationToken, Task<object>> getOrCreateSnapshotAction =
             async (db, key, ct) =>
             {
-                var dbSet = db.Set<TSnapshot>();
-                var snapshot = await dbSet.FindAsync([key], ct);
+                var snapshot = await ProjectionSnapshots.FindAsync<TSnapshot>(db, key, ct);
                 return snapshot ?? new TSnapshot();
             };
 

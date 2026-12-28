@@ -135,6 +135,7 @@ public sealed class EntityOutboxDaemon<TDbContext>(
 
         var checkpoint = await dbContext.Set<DbOutboxSubscription>()
             .WithName(name)
+            .AsTracking()
             .FirstOrDefaultAsync(row => row.CheckpointScope == checkpointScope.Scope && row.TenantId == checkpointScope.TenantId, ct);
 
         if (checkpoint is null)

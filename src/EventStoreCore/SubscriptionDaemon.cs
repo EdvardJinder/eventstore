@@ -234,7 +234,7 @@ public sealed class SubscriptionDaemon<TDbContext>(
         try
         {
             var subscriptionSet = dbContext.Set<DbSubscription>();
-            var checkpoint = subscriptionSet.WithName(name)
+            var checkpoint = subscriptionSet.WithName(name).AsTracking()
                 .Where(s => s.CheckpointScope == checkpointScope.Scope && s.TenantId == checkpointScope.TenantId);
             var subscription = await checkpoint.FirstOrDefaultAsync(stoppingToken);
             var createdSubscription = false;
