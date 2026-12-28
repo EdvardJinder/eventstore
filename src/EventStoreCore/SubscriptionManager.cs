@@ -412,20 +412,19 @@ public sealed class SubscriptionManager<TDbContext> : ISubscriptionManager
 
         if (fromTimestamp.HasValue)
         {
-            var firstSequence = await ApplyCheckpointScope(_dbContext.Events, checkpointScope)
-                .AsNoTracking()
-                .Where(e => e.Timestamp >= fromTimestamp.Value)
-                .OrderBy(e => e.Sequence)
-                .Select(e => (long?)e.Sequence)
+            // Capture the fallback first. A writer committing after an empty search
+            // must never advance the checkpoint beyond an undelivered event.
+            var log = ApplyCheckpointScope(_dbContext.Events, checkpointScope);
+            var head = await log.MaxAsync(row => (long?)row.Sequence, ct) ?? 0;
+            if (head == 0) return 0;
+
+            var firstSequence = await log
+                .Where(row => row.Sequence <= head && row.Timestamp >= fromTimestamp.Value)
+                .OrderBy(row => row.Sequence)
+                .Select(row => (long?)row.Sequence)
                 .FirstOrDefaultAsync(ct);
 
-            if (firstSequence.HasValue)
-            {
-                return Math.Max(firstSequence.Value - 1, 0);
-            }
-
-            return await ApplyCheckpointScope(_dbContext.Events, checkpointScope)
-                .MaxAsync(e => (long?)e.Sequence, ct) ?? 0;
+            return firstSequence.HasValue ? Math.Max(firstSequence.Value - 1, 0) : head;
         }
 
         return 0;

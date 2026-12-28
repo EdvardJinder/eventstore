@@ -78,6 +78,11 @@ category are ORed, while categories are ANDed. The daemon saves progress through
 they end a batch or fill the entire batch. Replay uses the same filtering rules in both global and
 tenant-scoped daemons.
 
+For both stream and outbox subscriptions, `ReplayAsync(fromTimestamp: ...)` captures the current
+head of the selected log or tenant. Replay starts at the first sequence through that head whose
+timestamp is at or after the requested time. If none matches, the checkpoint moves to the captured
+head. Commits beyond that boundary remain eligible for delivery.
+
 Unmaterializable events fail and enter the normal retry flow by default. `Skip` advances the checkpoint,
 `Quarantine` immediately dead-letters the checkpoint, and `HandleUnknown` invokes an application callback with
 raw persisted metadata before advancing. Changing a logical event type registration does not break a logical
