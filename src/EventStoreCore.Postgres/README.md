@@ -1,5 +1,7 @@
 # EventStoreCore.Postgres
 
+[Upgrade from 1.0.1 or 1.0.2-beta.3 to 1.1.0](https://github.com/EdvardJinder/eventstore/blob/main/docs/upgrading-to-1.1.md)
+
 PostgreSQL persistence configuration for EventStoreCore using EF Core and Npgsql.
 
 ## Setup

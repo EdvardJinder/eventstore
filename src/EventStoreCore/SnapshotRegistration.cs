@@ -52,6 +52,16 @@ internal abstract class SnapshotRegistration
             $"Snapshot schema version {snapshot.SchemaVersion} for '{StateTypeName}' does not match configured version {SchemaVersion}.");
     }
 
+    // Find can return a detached row under either no-tracking default. Keep the
+    // existing state of local (including newly added) snapshots intact.
+    internal static void TrackForUpdate(DbContext db, DbSnapshot? snapshot)
+    {
+        if (snapshot is not null && db.Entry(snapshot).State == EntityState.Detached)
+        {
+            db.Attach(snapshot);
+        }
+    }
+
     public abstract void SaveSnapshot(
         DbContext db,
         DbStream stream,
@@ -80,6 +90,7 @@ internal sealed class SnapshotRegistration<TState> : SnapshotRegistration
             stream.StreamType,
             stream.TenantId,
             StateTypeName);
+        TrackForUpdate(db, snapshot);
 
         var compatible = GetCompatibleSnapshot(snapshot);
         var snapshotVersion = compatible?.Version ?? 0;

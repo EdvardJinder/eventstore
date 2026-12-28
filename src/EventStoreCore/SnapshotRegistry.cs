@@ -50,6 +50,7 @@ internal sealed class SnapshotRegistry
 
             var snapshot = await db.Set<DbSnapshot>().FindAsync(
                 [stream.Id, stream.StreamType, stream.TenantId, registration.StateTypeName], cancellationToken);
+            SnapshotRegistration.TrackForUpdate(db, snapshot);
             var compatible = registration.GetCompatibleSnapshot(snapshot);
             replayAfter = Math.Min(replayAfter, compatible?.Version ?? 0);
         }
@@ -58,6 +59,7 @@ internal sealed class SnapshotRegistry
         {
             // Share one tracked tail across all due states. SaveSnapshot applies each state's own cutoff.
             await db.Entry(stream).Collection(s => s.Events).Query()
+                .AsTracking()
                 .Where(e => e.Version > replayAfter && e.Version <= previousVersion)
                 .LoadAsync(cancellationToken);
         }

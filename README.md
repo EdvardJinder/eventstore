@@ -1,5 +1,7 @@
 # EventStoreCore
 
+[Upgrading from 1.0.1 or 1.0.2-beta.3? Follow the 1.1.0 upgrade guide.](docs/upgrading-to-1.1.md)
+
 ## Install
 
 ```bash
@@ -124,6 +126,8 @@ Capture rules and JSON options are scoped to the context type. JSON settings acc
 You can call `AddEntityOutbox` before or after `AddEventStore`. They share event names, aliases and upcasters. When both register the same CLR type and logical name, the event store sets the stream schema version. Stream reads, global log reads and projections use the same schema upcasters in either order.
 
 Outbox rows have no numeric schema version. Use an alias for an old name with the same payload shape, or a distinct logical name and a name-based upcaster for an older shape.
+
+### Upgrading legacy outbox payloads
 
 **Upgrading from 1.0.2-beta.3.** If the application relied on a numeric stream upcaster for outbox messages, stop the old writers and check persisted payloads before starting the new dispatcher. Reading an old `{"Title":"stored-value"}` payload directly as `Work(string Name)` can yield a null `Name` while the subscription advances.
 
