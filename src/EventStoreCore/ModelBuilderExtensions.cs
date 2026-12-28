@@ -6,6 +6,8 @@ namespace EventStoreCore;
 
 internal static class ModelBuilderExtensions
 {
+    internal const string SingleWriterAnnotation = "EventStoreCore:SingleWriter";
+
     internal static void ConfigureEventStoreModel(ModelBuilder modelBuilder)
         => ConfigureEventStoreModel(modelBuilder, entity => entity.HasIndex(e => new { e.TypeName, e.Sequence }));
 

@@ -221,7 +221,15 @@ public sealed class SubscriptionDaemon<TDbContext>(
         var startedAt = _timeProvider.GetTimestamp();
         using var activity = EventStoreDaemonDiagnostics.StartBatch(name, "subscription");
 
-        await using var transaction = await dbContext.Database.BeginTransactionAsync(stoppingToken);
+        // Scheduler claims must commit on another connection before the action runs.
+        // On single-writer stores a batch transaction would block that connection.
+        var independentCheckpoints = subscriptionImpl is SchedulerSubscription &&
+            dbContext.Model.FindAnnotation(ModelBuilderExtensions.SingleWriterAnnotation)?.Value is true;
+        await using var transaction = independentCheckpoints
+            ? null
+            : await dbContext.Database.BeginTransactionAsync(stoppingToken);
+
+        Task CommitBatchAsync() => transaction?.CommitAsync(stoppingToken) ?? Task.CompletedTask;
 
         try
         {
@@ -252,7 +260,7 @@ public sealed class SubscriptionDaemon<TDbContext>(
                 if (createdSubscription)
                 {
                     await dbContext.SaveChangesAsync(stoppingToken);
-                    await transaction.CommitAsync(stoppingToken);
+                    await CommitBatchAsync();
                 }
 
                 return 0;
@@ -269,7 +277,7 @@ public sealed class SubscriptionDaemon<TDbContext>(
                 if (createdSubscription)
                 {
                     await dbContext.SaveChangesAsync(stoppingToken);
-                    await transaction.CommitAsync(stoppingToken);
+                    await CommitBatchAsync();
                 }
 
                 _serviceProvider.GetService<DaemonHealthMonitor>()?.Heartbeat(name, "subscription");
@@ -285,7 +293,7 @@ public sealed class SubscriptionDaemon<TDbContext>(
             foreach (var nextEvent in nextEvents)
             {
                 var savepointName = $"before_event_{nextEvent.Sequence}";
-                if (transaction.SupportsSavepoints)
+                if (transaction?.SupportsSavepoints == true)
                 {
                     await transaction.CreateSavepointAsync(savepointName, stoppingToken);
                 }
@@ -299,7 +307,7 @@ public sealed class SubscriptionDaemon<TDbContext>(
                     if (@event is not null && !await TryHandleAsync(
                             subscriptionImpl, dbContext, scope.ServiceProvider, @event, stoppingToken))
                     {
-                        // Poll again outside the transaction without advancing past this claim.
+                        // Poll again in a new batch without advancing past this claim.
                         logger.LogDebug(
                             "Waiting for a scheduler claim at sequence {Sequence} for subscription {Subscription}",
                             nextEvent.Sequence, name);
@@ -324,7 +332,7 @@ public sealed class SubscriptionDaemon<TDbContext>(
                         }
                     }
 
-                    if (transaction.SupportsSavepoints)
+                    if (transaction?.SupportsSavepoints == true)
                     {
                         await transaction.ReleaseSavepointAsync(savepointName, stoppingToken);
                     }
@@ -345,7 +353,7 @@ public sealed class SubscriptionDaemon<TDbContext>(
                         nextEvent.Sequence,
                         name);
 
-                    if (transaction.SupportsSavepoints)
+                    if (transaction?.SupportsSavepoints == true)
                     {
                         await transaction.RollbackToSavepointAsync(savepointName, stoppingToken);
                     }
@@ -382,7 +390,7 @@ public sealed class SubscriptionDaemon<TDbContext>(
                         stoppingToken);
                     EventStoreDaemonDiagnostics.Failed(name, "subscription");
                     await dbContext.SaveChangesAsync(stoppingToken);
-                    await transaction.CommitAsync(stoppingToken);
+                    await CommitBatchAsync();
                     return processedCount;
                 }
             }
@@ -394,7 +402,7 @@ public sealed class SubscriptionDaemon<TDbContext>(
                 await dbContext.SaveChangesAsync(stoppingToken);
             }
 
-            await transaction.CommitAsync(stoppingToken);
+            await CommitBatchAsync();
 
             logger.LogInformation(
                 "Processed {Count} events through sequence {Sequence} for subscription {Subscription}",

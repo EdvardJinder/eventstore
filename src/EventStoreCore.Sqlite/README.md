@@ -68,3 +68,26 @@ the connection alive for the full test or application scope when using
 Provider-specific database migrations remain application owned. SQLite has
 limited `ALTER TABLE` support, so review generated table-rebuild migrations
 when upgrading EventStoreCore.
+
+## Scheduled work
+
+SQLite allows one writer at a time. For Hangfire, Quartz, and TickerQ
+subscriptions, the daemon keeps the distributed subscription lock but opens
+no batch transaction. This lets a separate connection commit the claim before
+the action runs and record completion before the checkpoint advances. Other
+subscriptions retain their batch transaction and savepoints.
+
+Each saved checkpoint survives an interruption. If the daemon stops after
+recording completion but before saving the checkpoint, replay skips the
+completed action. A pending claim stops progress at that event until the
+claim completes or expires. Keep actions idempotent in case a worker stops
+after submitting a job but before recording completion.
+
+Upgrade `EventStoreCore` and `EventStoreCore.Sqlite` together. If you use an EF
+Core compiled model, regenerate it to include the SQLite setting. This fix
+requires no schema migration.
+
+If a subscription already reached `DeadLettered` after
+`database is locked`, check the failed event and existing jobs, then call
+`ISubscriptionManager.RetryFailedEventAsync` for the affected subscription
+and specify the tenant if using per-tenant checkpoints.
