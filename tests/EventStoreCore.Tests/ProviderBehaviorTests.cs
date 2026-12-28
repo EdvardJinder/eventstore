@@ -8,7 +8,7 @@ using SqlServerExtensions = EventStoreCore.SqlServer.ModelBuilderExtensions;
 
 namespace EventStoreCore.Tests;
 
-public class ProviderBehaviorTests : IClassFixture<PostgresFixture>, IClassFixture<SqlServerFixture>
+public partial class ProviderBehaviorTests : IClassFixture<PostgresFixture>, IClassFixture<SqlServerFixture>
 {
     private readonly PostgresFixture _postgresFixture;
     private readonly SqlServerFixture _sqlServerFixture;

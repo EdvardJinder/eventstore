@@ -73,6 +73,27 @@ transaction-owned `sp_getapplock` on the resource
 `EventStoreCore.SequenceCommitOrder` before the first insert into `Events` or
 `OutboxMessages`.
 
+## Stream type and persisted event name comparison
+
+Stream types use ordinal matching in stream reads, writes and stream type
+filters. Global event-log and projection filters also compare stored logical
+event names exactly, before taking a page or batch. These checks work on
+existing tables without a migration.
+Use the exact stored name, including case and trailing spaces.
+
+The database key still limits which names can coexist for the same ID and
+tenant. For example, on a case-insensitive database with a stream named
+`pay`, lookups for `PAY` or `pay ` return no match. `AppendAsync` rejects a
+collision with an existing key with `InvalidOperationException` before saving
+events. This also applies to `ExpectedVersion.Any`. A conflicting new stream
+created with `StartStream` can still fail at `SaveChanges` on the database key.
+Even binary SQL Server collations can compare trailing spaces as equal.
+
+Choose names that are distinct under the database collation and use one
+consistent spelling in all clients. If older clients used several spellings
+for one ID and tenant, review their event history before retrying writes.
+The runtime check leaves existing rows unchanged.
+
 ## Upgrading event names
 
 When upgrading from 1.0.1, keep `Events.TypeName` as `nvarchar(max)`. The new

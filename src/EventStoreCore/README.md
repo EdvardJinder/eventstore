@@ -158,6 +158,10 @@ Paged reads always read persisted events and do not use aggregate snapshots.
 compatible snapshot. Historical typed reads only use a snapshot whose stream
 version is not newer than the requested historical version.
 
+The version argument to `FetchForReadingAsync` limits the stream history.
+Both typed and untyped historical reads use the same event registrations,
+aliases, schema upcasters and serializer as reads of the latest version.
+
 ## Global event-log reads
 
 Inject the scoped `IEventLogReader` registered by

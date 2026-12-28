@@ -93,6 +93,8 @@ internal sealed class SnapshotRegistry
                 && x.StreamType == streamType
                 && x.TenantId == tenantId
                 && x.StateType == registration.StateTypeName);
-        return registration.GetCompatibleSnapshot(snapshot);
+        // A padded or case-insensitive key can match a different stream.
+        // Never check that stream's schema or use its state for this read.
+        return snapshot?.StreamType == streamType ? registration.GetCompatibleSnapshot(snapshot) : null;
     }
 }

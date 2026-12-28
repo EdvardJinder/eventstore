@@ -133,14 +133,12 @@ public sealed class ProjectionOptions : IProjectionOptions
     {
         if (_logicalEventTypes.Count > 0)
         {
-            var logicalEventTypes = _logicalEventTypes.ToArray();
-            query = query.Where(@event => logicalEventTypes.Contains(@event.TypeName));
+            query = query.WithEventNames(dbContext, _logicalEventTypes.ToArray());
         }
 
         if (_streamTypes.Count > 0)
         {
-            var streamTypes = _streamTypes.ToArray();
-            query = query.Where(@event => streamTypes.Contains(@event.StreamType));
+            query = query.WithStreamTypes(dbContext, _streamTypes.ToArray());
         }
 
         if (_streamIds.Count > 0)
