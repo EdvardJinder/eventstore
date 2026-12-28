@@ -345,6 +345,9 @@ filtered events after the last matching event.
 Unknown events excluded by a persisted filter are not materialized. A matching unknown event fails a
 `HandlesAll` projection by default. `IgnoreUnknown` explicitly skips it, while a projection using
 `Handles<T>` continues to skip unresolvable CLR types because they cannot match its CLR allow-list.
+Neither option hides upcasting or deserialization failures for a known event. Such a failure aborts an
+inline save. An eventual projection rolls back its batch, records the failing sequence and enters
+`Faulted` at the last committed checkpoint. See [projection recovery](docs/daemon-identities-and-filtering.md#filtered-projections).
 
 ## Workflow orchestration
 

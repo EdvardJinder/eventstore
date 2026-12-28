@@ -86,8 +86,8 @@ public interface IProjectionOptions
     void Ignores<T>() where T : class;
 
     /// <summary>
-    /// Instructs the projection to skip events whose CLR type cannot be resolved
-    /// instead of throwing an <see cref="System.Exception"/>.
+    /// Skips events whose CLR type cannot be resolved. Upcasting and deserialization
+    /// failures for known event types still fail the projection.
     /// </summary>
     void IgnoreUnknown();
 }

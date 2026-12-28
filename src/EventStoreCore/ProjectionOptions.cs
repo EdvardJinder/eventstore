@@ -86,8 +86,8 @@ public sealed class ProjectionOptions : IProjectionOptions
     }
 
     /// <summary>
-    /// Instructs the projection to skip events whose CLR type cannot be resolved
-    /// instead of throwing an exception.
+    /// Skips events whose CLR type cannot be resolved. Upcasting and deserialization
+    /// failures for known event types still fail the projection.
     /// </summary>
     public void IgnoreUnknown()
     {

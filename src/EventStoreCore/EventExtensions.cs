@@ -18,7 +18,7 @@ public static class EventExtensions
     /// <exception cref="EventMaterializationException">Thrown when the event type or payload cannot be loaded.</exception>
     public static IEvent ToEvent(this DbEvent dbEvent)
     {
-        return ToEventCore(dbEvent, null, new SystemTextJsonEventStoreSerializer());
+        return dbEvent.ToEvent(null);
     }
 
     internal static IEvent ToEvent(
@@ -26,16 +26,17 @@ public static class EventExtensions
         EventTypeRegistry? registry,
         IEventStoreSerializer serializer)
     {
-        return ToEventCore(dbEvent, registry, serializer);
+        return dbEvent.ToEvent(registry, serializer, ignoreUnknownType: false)!;
     }
 
     internal static IEvent ToEvent(this DbEvent dbEvent, EventTypeRegistry? registry)
-        => ToEventCore(dbEvent, registry, new SystemTextJsonEventStoreSerializer());
+        => dbEvent.ToEvent(registry, new SystemTextJsonEventStoreSerializer());
 
-    private static IEvent ToEventCore(
-        DbEvent dbEvent,
+    internal static IEvent? ToEvent(
+        this DbEvent dbEvent,
         EventTypeRegistry? registry,
-        IEventStoreSerializer serializer)
+        IEventStoreSerializer serializer,
+        bool ignoreUnknownType)
     {
         ArgumentNullException.ThrowIfNull(dbEvent);
 
@@ -50,7 +51,17 @@ public static class EventExtensions
             return CreateEvent(dbEvent, registeredType, registeredData);
         }
 
-        var eventType = EventTypeResolver.ResolveEventType(dbEvent, registry);
+        // Only a missing CLR type can be ignored. Upcasting and deserialization must still fail.
+        Type eventType;
+        try
+        {
+            eventType = EventTypeResolver.ResolveEventType(dbEvent, registry);
+        }
+        catch (EventMaterializationException) when (ignoreUnknownType)
+        {
+            return null;
+        }
+
         return CreateEvent(
             dbEvent,
             eventType,
