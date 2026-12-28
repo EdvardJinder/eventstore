@@ -1,5 +1,4 @@
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace EventStoreCore;
 
@@ -104,11 +103,7 @@ public static class EventStoreBuilderEventTypeExtensions
         string eventTypeName,
         int schemaVersion)
     {
-        builder.Services.TryAddSingleton(sp => new EventTypeRegistry(
-            sp.GetServices<EventTypeRegistration>(),
-            sp.GetServices<EventTypeAliasRegistration>(),
-            sp.GetServices<EventUpcasterRegistration>(),
-            sp.GetServices<EventSchemaUpcasterRegistration>()));
+        builder.Services.TryAddEventTypeRegistry();
         builder.Services.AddSingleton(new EventTypeRegistration(eventType, eventTypeName, schemaVersion));
     }
 }

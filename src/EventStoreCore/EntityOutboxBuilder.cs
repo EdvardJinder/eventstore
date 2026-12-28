@@ -66,7 +66,7 @@ internal sealed class EntityOutboxBuilder<TDbContext> : IEntityOutboxBuilder
             throw new ArgumentException("Event type name cannot be empty.", nameof(eventTypeName));
         }
 
-        _services.AddSingleton(new EventTypeRegistration(typeof(TEvent), eventTypeName.Trim()));
+        _services.AddSingleton(new EventTypeRegistration(typeof(TEvent), eventTypeName.Trim(), SchemaVersion: null));
         configure?.Invoke(new EventTypeBuilder<TEvent>(_services));
         return this;
     }

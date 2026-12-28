@@ -222,6 +222,14 @@ registrations also have a schema version. A mismatch rebuilds from events by
 default, or can throw when the application wants to run an explicit snapshot
 migration first.
 
+You can register `AddEntityOutbox` and `AddEventStore` in either order. Both
+use the same event names, aliases and upcasters. When both register a type
+under the same name, the event store selects the stream schema version.
+Outbox rows have no numeric schema version, so the outbox reader uses names,
+aliases and name-based upcasters. If older outbox payloads relied on stream
+schema conversion, check them before upgrading. Use distinct logical names
+for different outbox payload shapes.
+
 Database migrations should add `Events.SchemaVersion` and
 `Snapshots.SchemaVersion` as non-null integers defaulting to `1`, alongside the
 metadata columns described above. Backfill and validate historical fixtures

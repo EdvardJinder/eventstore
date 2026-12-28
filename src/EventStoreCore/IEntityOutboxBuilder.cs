@@ -33,8 +33,12 @@ public interface IEntityOutboxBuilder
         where TEvent : class;
 
     /// <summary>
-    /// Registers a stable logical name and configures aliases or upcasters for an outbox event payload type.
+    /// Registers a stable logical name and configures aliases or name-based upcasters for an outbox event payload type.
     /// </summary>
+    /// <remarks>
+    /// Outbox messages have no numeric schema version. Version-based upcasters apply to stream events.
+    /// Use a distinct logical name for each incompatible outbox payload format.
+    /// </remarks>
     /// <typeparam name="TEvent">The event payload type.</typeparam>
     /// <param name="eventTypeName">The stable logical event type name.</param>
     /// <param name="configure">Configures aliases and upcasters for the event type.</param>

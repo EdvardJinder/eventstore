@@ -69,7 +69,8 @@ internal sealed class EventTypeRegistry
         DbEvent dbEvent,
         EventStoreCore.Abstractions.IEventStoreSerializer serializer,
         out Type eventType,
-        out object? data)
+        out object? data,
+        bool hasSchemaVersion = true)
     {
         eventType = null!;
         data = null;
@@ -97,18 +98,18 @@ internal sealed class EventTypeRegistry
 
         if (_canonicalNameByAlias.TryGetValue(eventTypeName, out var canonicalName))
         {
-            eventType = _typeByName[canonicalName];
-            data = UpcastSchema(dbEvent, eventType, serializer);
-            return true;
+            eventTypeName = canonicalName;
         }
 
-        if (_typeByName.TryGetValue(eventTypeName, out eventType!))
+        if (!_typeByName.TryGetValue(eventTypeName, out eventType!))
         {
-            data = UpcastSchema(dbEvent, eventType, serializer);
-            return true;
+            return false;
         }
 
-        return false;
+        data = hasSchemaVersion
+            ? UpcastSchema(dbEvent, eventType, serializer)
+            : Event.Deserialize(dbEvent, eventType, serializer);
+        return true;
     }
 
     internal bool TryResolveMaterializedEventType(string eventTypeName, out Type eventType)
@@ -190,7 +191,7 @@ internal sealed class EventTypeRegistry
             ? schemaVersion
             : 1;
 
-    private void Register(Type eventType, string eventTypeName, int schemaVersion)
+    private void Register(Type eventType, string eventTypeName, int? schemaVersion)
     {
         if (eventType is null)
         {
@@ -203,9 +204,15 @@ internal sealed class EventTypeRegistry
         }
 
         eventTypeName = eventTypeName.Trim();
-        if (schemaVersion <= 0)
+        if (schemaVersion is <= 0)
         {
             throw new ArgumentOutOfRangeException(nameof(schemaVersion), "Schema version must be greater than zero.");
+        }
+
+        // The outbox registers a name without selecting a schema version for stream events.
+        if (schemaVersion is int version)
+        {
+            _schemaVersionByType.TryAdd(eventType, version);
         }
 
         if (_nameByType.TryGetValue(eventType, out var existingName))
@@ -226,7 +233,6 @@ internal sealed class EventTypeRegistry
         }
 
         _nameByType[eventType] = eventTypeName;
-        _schemaVersionByType[eventType] = schemaVersion;
         _typeByName[eventTypeName] = eventType;
 
         if (!string.IsNullOrWhiteSpace(eventType.AssemblyQualifiedName))
@@ -305,12 +311,13 @@ internal sealed class EventTypeRegistry
 
     private void RegisterSchemaUpcaster(EventSchemaUpcasterRegistration upcaster)
     {
-        if (!_schemaVersionByType.TryGetValue(upcaster.EventType, out var currentVersion))
+        if (!_nameByType.ContainsKey(upcaster.EventType))
         {
             throw new InvalidOperationException(
                 $"Event type '{upcaster.EventType.FullName ?? upcaster.EventType.Name}' must be registered before schema upcasters are added.");
         }
 
+        var currentVersion = ResolveSchemaVersion(upcaster.EventType);
         if (upcaster.ToVersion > currentVersion)
         {
             throw new InvalidOperationException(
@@ -386,7 +393,7 @@ internal sealed class EventTypeRegistry
 internal sealed record EventTypeRegistration(
     Type EventType,
     string EventTypeName,
-    int SchemaVersion = 1);
+    int? SchemaVersion = 1);
 
 internal sealed record EventTypeAliasRegistration(Type EventType, string EventTypeName);
 

@@ -162,11 +162,13 @@ internal sealed class EntityOutboxReader<TDbContext>(
             Data = message.Data
         };
 
+        // Outbox rows have logical names but no stored stream schema version.
         if (eventTypes.TryResolveMaterializedEvent(
             compatibilityEvent,
             registry.Serializer,
             out var registeredType,
-            out var upcastData))
+            out var upcastData,
+            hasSchemaVersion: false))
         {
             return (registeredType, upcastData);
         }

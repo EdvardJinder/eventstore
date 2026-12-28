@@ -19,6 +19,9 @@ public static class EntityOutboxServiceCollectionExtensions
     /// <remarks>
     /// Calls for different entities compose per context. Configure all rules for an entity in
     /// one call. Serializer settings are cumulative in registration order for that context.
+    /// Registration can precede or follow <c>AddEventStore</c>. Both share event names,
+    /// aliases and upcasters. The event store selects the schema version for stream events.
+    /// Outbox rows use logical names for payload evolution because they have no schema version.
     /// </remarks>
     /// <exception cref="InvalidOperationException">Another call already configured the same entity for this context.</exception>
     /// <typeparam name="TDbContext">The context containing the application entities and outbox tables.</typeparam>
@@ -49,10 +52,7 @@ public static class EntityOutboxServiceCollectionExtensions
         services.AddSingleton(registry);
         services.TryAddSingleton<EntityOutboxCapture<TDbContext>>();
         services.TryAddSingleton(TimeProvider.System);
-        services.TryAddSingleton(sp => new EventTypeRegistry(
-            sp.GetServices<EventTypeRegistration>(),
-            sp.GetServices<EventTypeAliasRegistration>(),
-            sp.GetServices<EventUpcasterRegistration>()));
+        services.TryAddEventTypeRegistry();
         SequenceCommitOrder.AddServices(services);
 
         services.AddDbContext<TDbContext>((sp, options) =>
