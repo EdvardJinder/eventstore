@@ -330,31 +330,32 @@ public sealed class DbContextEventStore(DbContext db) : IEventStore
         }
 
         var previousVersion = stream.CurrentVersion;
-        new DbContextStream(stream, db).Append(eventList);
-        PendingEntry.Suppress(pendingChanges);
-
         try
         {
+            PendingEntry.Suppress(pendingChanges);
+            new DbContextStream(stream, db).Append(eventList);
             await db.SaveChangesAsync(cancellationToken);
-            return CreateResult(
-                streamType,
-                streamId,
-                tenantId,
-                previousVersion,
-                stream.CurrentVersion,
-                stream.Events
-                    .Where(@event => @event.Version > previousVersion)
-                    .OrderBy(@event => @event.Version),
-                wasAlreadyCommitted: false,
-                expectedEventCount: eventList.Length);
         }
-        catch (DbUpdateException ex) when (
-            IsUniqueConstraintViolation(ex) && (hasCallerEventIds || IncludesEventStoreWrite(ex)))
+        catch (Exception failure)
         {
+            // Serialization and snapshot construction can fail before EF detects
+            // any changes. Conversely, SavedChanges callbacks can throw after EF
+            // has accepted the write. Leave committed data and callback edits alone.
+            db.ChangeTracker.DetectChanges();
+            if (db.Entry(stream).State == EntityState.Unchanged)
+            {
+                throw;
+            }
+
+            DiscardFailedAppend(pendingChanges);
+            if (failure is not DbUpdateException ex || !IsUniqueConstraintViolation(ex)
+                || (!hasCallerEventIds && !IncludesEventStoreWrite(ex)))
+            {
+                throw;
+            }
+
             // An inline row keyed by event ID can collide before EF writes the stream.
             // Recheck the entire committed batch even when EF reports only that row.
-            DiscardConflictingAppend(pendingChanges);
-
             eventRetry = await ResolveRetryAsync(ex);
             if (eventRetry is not null)
             {
@@ -388,6 +389,18 @@ public sealed class DbContextEventStore(DbContext db) : IEventStore
         {
             PendingEntry.Restore(pendingChanges);
         }
+
+        return CreateResult(
+            streamType,
+            streamId,
+            tenantId,
+            previousVersion,
+            stream.CurrentVersion,
+            stream.Events
+                .Where(@event => @event.Version > previousVersion)
+                .OrderBy(@event => @event.Version),
+            wasAlreadyCommitted: false,
+            expectedEventCount: eventList.Length);
     }
 
     /// <inheritdoc />
@@ -843,7 +856,7 @@ public sealed class DbContextEventStore(DbContext db) : IEventStore
             innerException);
     }
 
-    private void DiscardConflictingAppend(IReadOnlyList<PendingEntry> pendingChanges)
+    private void DiscardFailedAppend(IReadOnlyList<PendingEntry> pendingChanges)
     {
         // Inline handlers and projections can add, edit or remove rows inside SaveChanges.
         // Inspect the failed unit of work while the caller's changes are still suppressed.
