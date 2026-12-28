@@ -22,6 +22,20 @@ internal static class StreamIdentity
         return streams.Where(s => EF.Functions.Collate(s.StreamType + ".", collation) == terminated);
     }
 
+    internal static IQueryable<DbEvent> WithEventNames(
+        this IQueryable<DbEvent> events, DbContext db, string[] names)
+    {
+        var matches = events.Where(e => names.Contains(e.TypeName));
+        if (db.Model.FindAnnotation(OrdinalCollation)?.Value is not string collation)
+        {
+            return matches;
+        }
+
+        // Match the persisted-name filters used by subscriptions and inline projections.
+        var terminated = names.Select(name => name + ".").ToArray();
+        return matches.Where(e => terminated.Contains(EF.Functions.Collate(e.TypeName + ".", collation)));
+    }
+
     internal static IQueryable<DbEvent> WithStreamTypes(
         this IQueryable<DbEvent> events, DbContext db, string[] names)
     {

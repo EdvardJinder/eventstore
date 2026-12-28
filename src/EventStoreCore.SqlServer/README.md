@@ -73,10 +73,12 @@ transaction-owned `sp_getapplock` on the resource
 `EventStoreCore.SequenceCommitOrder` before the first insert into `Events` or
 `OutboxMessages`.
 
-## Stream type comparison
+## Stream type and persisted event name comparison
 
 Stream types use ordinal matching in stream reads, writes and stream type
-filters. This runtime check works on existing tables without a migration.
+filters. Global event-log and projection filters also compare stored logical
+event names exactly, before taking a page or batch. These checks work on
+existing tables without a migration.
 Use the exact stored name, including case and trailing spaces.
 
 The database key still limits which names can coexist for the same ID and

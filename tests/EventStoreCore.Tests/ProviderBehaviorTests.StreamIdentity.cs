@@ -132,6 +132,41 @@ public partial class ProviderBehaviorTests
         await db.Database.EnsureDeletedAsync(ct);
     }
 
+    [Theory]
+    [MemberData(nameof(Providers))]
+    public async Task StoredEventNameFilters_MatchExactlyBeforePagingAndRecovery(ProviderKind provider)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var db = CreateContext(provider);
+        await db.Database.EnsureCreatedAsync(ct);
+        var tenant = Guid.NewGuid();
+        var longName = new string('x', 4001);
+        foreach (var name in new[] { "PAY", "pay ", "pay", longName + " ", longName })
+        {
+            db.Streams.StartStream("orders", Guid.NewGuid(), tenant, new SampleEvent { Name = name });
+            db.ChangeTracker.Entries<DbEvent>().Single(e => e.State == EntityState.Added).Entity.TypeName = name;
+            await db.SaveChangesAsync(ct);
+        }
+
+        var projection = new ProjectionOptions();
+        projection.IncludeLogicalEventType("pay");
+        projection.IncludeLogicalEventType(longName);
+        projection.IncludeTenant(tenant);
+        var batch = await projection.ApplyPersistedFilters(db.Set<DbEvent>(), db)
+            .OrderBy(e => e.Sequence).Take(2).Select(e => e.TypeName).ToListAsync(ct);
+        Assert.Equal(["pay", longName], batch);
+
+        var options = new EventLogReadOptions { TenantId = tenant, EventTypes = ["pay", longName], MaxCount = 1 };
+        var first = await db.EventLog.ReadPageAsync(options, ct);
+        Assert.Equal("pay", Assert.Single(first.Events).TypeName);
+        Assert.NotNull(first.NextSequence);
+        options.AfterSequence = first.NextSequence.Value;
+        var last = await db.EventLog.ReadPageAsync(options, ct);
+        Assert.Equal(longName, Assert.Single(last.Events).TypeName);
+        Assert.Null(last.NextSequence);
+        await db.Database.EnsureDeletedAsync(ct);
+    }
+
     [Fact]
     public async Task SqlServer_CaseSensitiveKeysKeepStreamsAndSnapshotsSeparateInOneContext()
     {
