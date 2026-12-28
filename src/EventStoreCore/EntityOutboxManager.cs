@@ -438,18 +438,21 @@ public sealed class EntityOutboxManager<TDbContext> : IOutboxSubscriptionManager
             return Math.Max(startSequence.Value - 1, 0);
         }
 
-        var messages = ApplyCheckpointScope(_dbContext.Set<DbOutboxMessage>(), checkpointScope);
         if (fromTimestamp.HasValue)
         {
-            var firstSequence = await messages
-                .AsNoTracking()
-                .Where(message => message.Timestamp >= fromTimestamp.Value)
-                .OrderBy(message => message.Sequence)
-                .Select(message => (long?)message.Sequence)
+            // Capture the fallback first. A writer committing after an empty search
+            // must never advance the checkpoint beyond an undelivered event.
+            var log = ApplyCheckpointScope(_dbContext.Set<DbOutboxMessage>(), checkpointScope);
+            var head = await log.MaxAsync(row => (long?)row.Sequence, ct) ?? 0;
+            if (head == 0) return 0;
+
+            var firstSequence = await log
+                .Where(row => row.Sequence <= head && row.Timestamp >= fromTimestamp.Value)
+                .OrderBy(row => row.Sequence)
+                .Select(row => (long?)row.Sequence)
                 .FirstOrDefaultAsync(ct);
-            return firstSequence.HasValue
-                ? Math.Max(firstSequence.Value - 1, 0)
-                : await messages.MaxAsync(message => (long?)message.Sequence, ct) ?? 0;
+
+            return firstSequence.HasValue ? Math.Max(firstSequence.Value - 1, 0) : head;
         }
 
         return 0;
