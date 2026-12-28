@@ -123,7 +123,31 @@ Capture rules and JSON options are scoped to the context type. JSON settings acc
 
 You can call `AddEntityOutbox` before or after `AddEventStore`. They share event names, aliases and upcasters. When both register the same CLR type and logical name, the event store sets the stream schema version. Stream reads, global log reads and projections use the same schema upcasters in either order.
 
-Outbox rows have no numeric schema version. Use an alias for an old name with the same payload shape, or a distinct logical name and a name-based upcaster for an older shape. If you previously relied on a stream schema upcaster to read outbox rows, check the stored payloads before upgrading. Two shapes stored under one name may require an application-specific data migration.
+Outbox rows have no numeric schema version. Use an alias for an old name with the same payload shape, or a distinct logical name and a name-based upcaster for an older shape.
+
+**Upgrading from 1.0.2-beta.3.** If the application relied on a numeric stream upcaster for outbox messages, stop the old writers and check persisted payloads before starting the new dispatcher. Reading an old `{"Title":"stored-value"}` payload directly as `Work(string Name)` can yield a null `Name` while the subscription advances.
+
+If all `work` rows through outbox sequence 42 are version 1 and every later row uses the current format, explicitly reuse the stream upcasters for that range. Replace 42 with the verified boundary for this database.
+
+```csharp
+services.AddEventStore(store =>
+{
+    store.ExistingDbContext<AppDbContext>();
+    store.AddEvent<Work>("work", 2, e => e.AddUpcaster(1, 2, json =>
+    {
+        var title = System.Text.Json.Nodes.JsonNode.Parse(json)?["Title"]?.GetValue<string>()
+            ?? throw new FormatException("Missing work title.");
+        return System.Text.Json.JsonSerializer.Serialize(new Work(title));
+    }));
+});
+
+services.AddEntityOutbox<AppDbContext>(outbox =>
+    outbox.UseLegacySchema("work", throughSequence: 42, schemaVersion: 1));
+```
+
+The inclusive boundary applies to the canonical name (case-insensitive) across all tenants of this context. It leaves aliases, other names, later messages and writes unchanged. The reader and dispatcher convert in memory. Keep the rule while historical rows may be read or replayed. Identical rules compose across modules. Conflicting rules fail during registration. The reader requires a registered canonical name with a newer stream schema version.
+
+Missing or failing upcasters stop delivery at the affected message, including under `Skip` and `Custom` unknown-event policies. `Quarantine` dead-letters the subscription at that message. If formats are interleaved or you cannot verify a boundary, migrate the payloads with application-specific logic before dispatching. The library never guesses a version from the JSON.
 
 If a factory throws or EF reports a failed or canceled save, capture detaches its own pending messages and leaves application changes and manually added messages tracked. EventStoreCore also restores the context's original `AutoTransactionBehavior` if it changed that setting for sequence ordering.
 

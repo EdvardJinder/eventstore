@@ -36,8 +36,8 @@ public interface IEntityOutboxBuilder
     /// Registers a stable logical name and configures aliases or name-based upcasters for an outbox event payload type.
     /// </summary>
     /// <remarks>
-    /// Outbox messages have no numeric schema version. Version-based upcasters apply to stream events.
-    /// Use a distinct logical name for each incompatible outbox payload format.
+    /// Outbox messages have no numeric schema version. Use a distinct logical name for each incompatible
+    /// payload format. Use <see cref="UseLegacySchema" /> only for a verified range of historical messages.
     /// </remarks>
     /// <typeparam name="TEvent">The event payload type.</typeparam>
     /// <param name="eventTypeName">The stable logical event type name.</param>
@@ -47,6 +47,26 @@ public interface IEntityOutboxBuilder
         string eventTypeName,
         Action<IEventTypeBuilder<TEvent>>? configure)
         where TEvent : class;
+
+    /// <summary>
+    /// Reads historical outbox messages of one logical type using its registered stream schema upcasters.
+    /// </summary>
+    /// <remarks>
+    /// The rule applies across all tenants of this context. Confirm that every matching message through the
+    /// boundary uses the same older format. Later messages retain the normal, unversioned outbox behavior.
+    /// Mixed formats without a reliable boundary require an application-specific migration.
+    /// Missing or failing conversions stop delivery, including under Skip and Custom unknown-event policies.
+    /// </remarks>
+    /// <param name="eventTypeName">The canonical logical name registered with the event store.</param>
+    /// <param name="throughSequence">The last outbox sequence in the historical range, inclusive.</param>
+    /// <param name="schemaVersion">The confirmed positive historical version, lower than the current stream schema version.</param>
+    /// <returns>The builder for chaining.</returns>
+    /// <exception cref="ArgumentException">The logical name is empty.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">The sequence or schema version is not positive.</exception>
+    /// <exception cref="InvalidOperationException">A different rule already exists for the name and context.</exception>
+    /// <exception cref="NotSupportedException">The builder does not support historical outbox schemas.</exception>
+    IEntityOutboxBuilder UseLegacySchema(string eventTypeName, long throughSequence, int schemaVersion) =>
+        throw new NotSupportedException("This outbox builder does not support legacy schemas.");
 
     /// <summary>
     /// Gets the serializer options used for outbox payloads and entity keys.

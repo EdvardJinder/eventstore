@@ -21,11 +21,14 @@ public static class EntityOutboxServiceCollectionExtensions
     /// one call. Serializer settings are cumulative in registration order for that context.
     /// Registration can precede or follow <c>AddEventStore</c>. Both share event names,
     /// aliases and upcasters. The event store selects the schema version for stream events.
-    /// Outbox rows use logical names for payload evolution because they have no schema version.
+    /// Outbox rows have no schema version. Use <see cref="IEntityOutboxBuilder.UseLegacySchema" />
+    /// only for a verified range of historical messages sharing one logical name and schema.
     /// Each dispatcher uses its context's reader. The default <see cref="IOutboxReader" />
     /// uses the first registered outbox context.
     /// </remarks>
-    /// <exception cref="InvalidOperationException">Another call already configured the same entity for this context.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// Another call configured the same entity or a conflicting legacy schema for this context.
+    /// </exception>
     /// <typeparam name="TDbContext">The context containing the application entities and outbox tables.</typeparam>
     /// <param name="services">The service collection.</param>
     /// <param name="configure">The entity capture configuration.</param>

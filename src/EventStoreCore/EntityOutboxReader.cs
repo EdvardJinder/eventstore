@@ -149,8 +149,18 @@ internal sealed class EntityOutboxReader<TDbContext>(
         }
     }
 
+    private readonly IReadOnlyDictionary<string, LegacyOutboxSchema> _legacySchemas =
+        registry.GetValidatedLegacySchemas(eventTypes);
+
+    internal int? LegacySchemaVersion(DbOutboxMessage message) =>
+        _legacySchemas.Count > 0 && message.Sequence > 0 && !string.IsNullOrWhiteSpace(message.TypeName) &&
+        _legacySchemas.TryGetValue(message.TypeName.Trim(), out var rule) && message.Sequence <= rule.ThroughSequence
+            ? rule.SchemaVersion
+            : null;
+
     private (Type EventType, object? UpcastData) ResolveTypeAndUpcastData(DbOutboxMessage message)
     {
+        var legacyVersion = LegacySchemaVersion(message);
         var compatibilityEvent = new DbEvent
         {
             EventId = message.EventId,
@@ -159,16 +169,17 @@ internal sealed class EntityOutboxReader<TDbContext>(
             Timestamp = message.Timestamp,
             Type = message.Type,
             TypeName = message.TypeName,
+            SchemaVersion = legacyVersion ?? 1,
             Data = message.Data
         };
 
-        // Outbox rows have logical names but no stored stream schema version.
+        // Never infer a stream version for unversioned outbox payloads.
         if (eventTypes.TryResolveMaterializedEvent(
             compatibilityEvent,
             registry.Serializer,
             out var registeredType,
             out var upcastData,
-            hasSchemaVersion: false))
+            hasSchemaVersion: legacyVersion.HasValue))
         {
             return (registeredType, upcastData);
         }
