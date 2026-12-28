@@ -514,9 +514,21 @@ public sealed class ProjectionDaemon<TDbContext> : BackgroundService
             .Distinct()
             .ToListAsync(ct);
 
-        return eventTenantIds
-            .Concat(checkpointTenantIds)
-            .Distinct()
+        var known = checkpointTenantIds.ToHashSet();
+        if (eventTenantIds.Any(tenantId => !known.Contains(tenantId)))
+        {
+            // A rebuild locks tenants from its own discovery query, then clears the
+            // entire view. Admit new tenants only when no such clear is in progress.
+            // A later rebuild will see their committed events and take their locks.
+            await using var discovery = await _distributedLockProvider.TryAcquireLockAsync(
+                $"projection-rebuild:{projectionName}", TimeSpan.Zero, ct);
+            if (discovery is not null)
+            {
+                known.UnionWith(eventTenantIds);
+            }
+        }
+
+        return known
             .OrderBy(tenantId => tenantId)
             .Select(CheckpointScopeKey.Tenant)
             .ToArray();

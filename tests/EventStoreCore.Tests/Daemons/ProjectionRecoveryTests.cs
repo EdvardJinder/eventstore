@@ -1,5 +1,7 @@
 using EventStoreCore.Abstractions;
 using Medallion.Threading;
+using Medallion.Threading.Postgres;
+using Medallion.Threading.SqlServer;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
@@ -209,6 +211,41 @@ public sealed class ProjectionRecoveryTests(PostgresFixture postgres, SqlServerF
         Assert.Equal(2, _failures.Clears);
     }
 
+    [Theory]
+    [InlineData("postgres")]
+    [InlineData("sqlserver")]
+    public async Task New_tenant_during_global_clear_is_processed_after_the_rebuild(string provider)
+    {
+        IDistributedLockProvider locks = provider == "postgres"
+            ? new PostgresDistributedSynchronizationProvider(postgres.ConnectionString)
+            : new SqlDistributedSynchronizationProvider(new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(
+                sqlServer.ConnectionString) { InitialCatalog = _database }.ConnectionString);
+        await using var services = BuildServices(provider, perTenant: true, locks);
+        await using var scope = services.CreateAsyncScope();
+        var db = await InitializeStoreAsync(scope.ServiceProvider);
+        var tenant = Guid.NewGuid();
+        var stream = Guid.NewGuid();
+        var manager = scope.ServiceProvider.GetRequiredService<IProjectionManager>();
+        _failures.BeforeClear = async ct =>
+        {
+            // The manager has already discovered and locked all known tenants.
+            db.Streams.StartStream("work", stream, tenant, events: [new Work(7)]);
+            await db.SaveChangesAsync(ct);
+            await PollAsync(services, ct);
+        };
+
+        await manager.RebuildAsync(Name, _ct);
+        await PollAsync(services);
+        await PollAsync(services);
+        var checkpoint = await db.Set<DbProjectionStatus>().AsNoTracking().SingleAsync(_ct);
+        Assert.Equal(tenant, checkpoint.TenantId);
+        Assert.Equal(1, checkpoint.Position);
+        Assert.Equal(ProjectionState.Active, checkpoint.State);
+        var row = Assert.Single(await db.Set<View>().AsNoTracking().ToListAsync(_ct));
+        Assert.Equal(stream, row.Id);
+        Assert.Equal(7, row.Total);
+    }
+
     private async Task<Store> InitializeStoreAsync(IServiceProvider services)
     {
         var db = services.GetRequiredService<Store>();
@@ -225,7 +262,8 @@ public sealed class ProjectionRecoveryTests(PostgresFixture postgres, SqlServerF
         services.GetRequiredService<ProjectionDaemon<Store>>()
             .ProcessProjectionAsync(services.GetRequiredService<ProjectionRegistration>(), ct ?? _ct);
 
-    private ServiceProvider BuildServices(string provider, bool perTenant = false)
+    private ServiceProvider BuildServices(
+        string provider, bool perTenant = false, IDistributedLockProvider? lockProvider = null)
     {
         var locks = Substitute.For<IDistributedLockProvider>();
         var gate = Substitute.For<IDistributedLock>();
@@ -269,7 +307,7 @@ public sealed class ProjectionRecoveryTests(PostgresFixture postgres, SqlServerF
                     o.IncludeStreamType("work");
                     o.Handles<Work>();
                 });
-                builder.AddProjectionDaemon<Store>(_ => locks, o =>
+                builder.AddProjectionDaemon<Store>(_ => lockProvider ?? locks, o =>
                 {
                     o.CheckpointScope = perTenant ? CheckpointScope.Tenant : CheckpointScope.Global;
                     o.AutoRebuildOnVersionChange = !perTenant;
@@ -300,6 +338,7 @@ public sealed class ProjectionRecoveryTests(PostgresFixture postgres, SqlServerF
     private sealed class Failures
     {
         public int? Event { get; set; }
+        public Func<CancellationToken, Task>? BeforeClear { get; set; }
         public Action? OnClear { get; set; }
         public int Clears { get; set; }
     }
@@ -323,6 +362,10 @@ public sealed class ProjectionRecoveryTests(PostgresFixture postgres, SqlServerF
         {
             var failures = context.Services.GetRequiredService<Failures>();
             failures.Clears++;
+            if (failures.BeforeClear is { } beforeClear)
+            {
+                await beforeClear(ct);
+            }
             await context.DbContext.Set<View>().ExecuteDeleteAsync(ct);
             failures.OnClear?.Invoke();
             ct.ThrowIfCancellationRequested();

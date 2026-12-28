@@ -148,7 +148,10 @@ a restart.
 
 Manual rebuild and skip operations run in their own DI scopes. Keep projection work deterministic.
 A rollback cannot undo calls to external systems. Rebuilds clear the entire projection and reset
-all tenant checkpoints when per-tenant processing is enabled. Automatic rebuilds require global checkpoints.
+all tenant checkpoints when per-tenant processing is enabled. The daemon defers new tenants discovered
+during a rebuild until a later poll. It releases the discovery lock before taking any tenant locks, so
+normal processing of separate tenants can continue in parallel. Upgrade all workers before running a rebuild
+while new tenants are arriving. Automatic rebuilds require global checkpoints.
 
 ## Telemetry and time
 
