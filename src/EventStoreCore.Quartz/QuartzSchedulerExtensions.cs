@@ -31,7 +31,8 @@ public static class QuartzSchedulerExtensions
     }
 
     /// <summary>
-    /// Registers a Quartz action that is invoked at most once per EventStore event id for this registration.
+    /// Registers a Quartz action. Completed actions are skipped on replay for the same tenant and event ID.
+    /// A retry after interruption can repeat the action, so make scheduling idempotent.
     /// The action owns all Quartz scheduling, cancellation, trigger, and replacement semantics.
     /// Prefer the named overload for production integrations so replay identity survives type renames.
     /// </summary>
@@ -46,7 +47,8 @@ public static class QuartzSchedulerExtensions
     }
 
     /// <summary>
-    /// Registers a named Quartz action that is invoked at most once per EventStore event id for this registration.
+    /// Registers a named Quartz action. Completed actions are skipped on replay for the same tenant and event ID.
+    /// A retry after interruption can repeat the action, so make scheduling idempotent.
     /// Use a stable name for long-lived integrations where dedupe identity must survive refactors.
     /// </summary>
     public static IEventSchedulerBuilder<TEvent> Quartz<TEvent>(
@@ -68,20 +70,11 @@ public static class QuartzSchedulerExtensions
     {
         ArgumentNullException.ThrowIfNull(action);
 
-        services.AddOptions<SchedulerOptions>()
-            .Configure(options =>
+        services.AddProviderAction<TEvent, ISchedulerFactory>(
+            ProviderName, registrationName, async (@event, factory, sp, ct) =>
             {
-                var name = string.IsNullOrWhiteSpace(registrationName)
-                    ? SchedulerRegistrationName.CreateDefault(ProviderName, typeof(TEvent))
-                    : SchedulerRegistrationName.Validate(registrationName);
-
-                if (options.ContainsRegistration(ProviderName, typeof(TEvent), name))
-                {
-                    throw new InvalidOperationException(
-                        $"A scheduler action named '{name}' is already registered for provider '{ProviderName}' and event type '{typeof(TEvent).FullName ?? typeof(TEvent).Name}'. Use an explicit unique name for each action.");
-                }
-
-                options.Registrations.Add(new QuartzEventSchedulerActionRegistration<TEvent>(name, action));
+                var scheduler = await factory.GetScheduler(ct);
+                await action(@event, scheduler, sp, ct);
             });
     }
 }

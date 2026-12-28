@@ -44,7 +44,9 @@ services.AddEventStore(builder =>
   database-backed replay deduplication for scheduler actions.
 - The action receives TickerQ `ITimeTickerManager<TimeTickerEntity>`.
 - The `IServiceProvider` callback argument is scoped to the action invocation.
-- EventStoreCore invokes the action at most once for the same registration, tenant id, and EventStore `EventId`.
+- The subscription daemon skips completed actions for the same registration, tenant ID, and EventStore `EventId`.
+  It keeps the checkpoint before an unfinished action until the claim completes or expires.
+  A crash after scheduling but before recording completion can repeat the action, so use a stable job identity.
 - TickerQ owns ticker persistence, execution, cancellation, and replacement behavior.
 - Durable scheduling requires a TickerQ persistence package. The core `TickerQ` package alone uses in-memory storage.
 - Job bodies must remain idempotent and re-check current stream state before acting.

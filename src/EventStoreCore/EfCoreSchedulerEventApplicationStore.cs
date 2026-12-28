@@ -11,7 +11,7 @@ internal sealed class EfCoreSchedulerEventApplicationStore<TDbContext>(
     : ISchedulerEventApplicationStore
     where TDbContext : DbContext
 {
-    public async Task<bool> TryClaimAsync(
+    public async Task<SchedulerClaimResult> TryClaimAsync(
         string providerName,
         string registrationName,
         Guid tenantId,
@@ -22,39 +22,35 @@ internal sealed class EfCoreSchedulerEventApplicationStore<TDbContext>(
         await using var scope = scopeFactory.CreateAsyncScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<TDbContext>();
 
-        var existing = await dbContext.Set<DbSchedulerEventApplication>()
-            .SingleOrDefaultAsync(x => x.ProviderName == providerName &&
-                                       x.RegistrationName == registrationName &&
-                                       x.TenantId == tenantId &&
-                                       x.EventId == eventId,
-                ct);
+        var application = dbContext.Set<DbSchedulerEventApplication>()
+            .Where(x => x.ProviderName == providerName &&
+                        x.RegistrationName == registrationName &&
+                        x.TenantId == tenantId &&
+                        x.EventId == eventId);
+        var existing = await application.AsNoTracking().SingleOrDefaultAsync(ct);
         if (existing is { CompletedAtUtc: not null })
         {
-            return false;
+            return SchedulerClaimResult.Completed;
         }
 
         var now = DateTime.UtcNow;
         var cutoff = now - options.Value.ClaimTimeout;
         if (existing is { CreatedAtUtc: var createdAtUtc } && createdAtUtc > cutoff)
         {
-            return false;
+            return SchedulerClaimResult.Busy;
         }
 
         if (existing is not null)
         {
-            var recovered = await dbContext.Set<DbSchedulerEventApplication>()
-                .Where(x => x.ProviderName == providerName &&
-                            x.RegistrationName == registrationName &&
-                            x.TenantId == tenantId &&
-                            x.EventId == eventId &&
-                            x.CompletedAtUtc == null &&
-                            x.CreatedAtUtc <= cutoff)
+            var recovered = await application
+                .Where(x => x.CompletedAtUtc == null && x.CreatedAtUtc <= cutoff)
                 .ExecuteUpdateAsync(updates => updates
                     .SetProperty(x => x.ClaimId, claimId)
                     .SetProperty(x => x.CreatedAtUtc, now),
                     ct);
 
-            return recovered == 1;
+            // Losing a takeover race does not prove that the winning worker finished.
+            return recovered == 1 ? SchedulerClaimResult.Acquired : SchedulerClaimResult.Busy;
         }
 
         dbContext.Add(new DbSchedulerEventApplication
@@ -70,25 +66,21 @@ internal sealed class EfCoreSchedulerEventApplicationStore<TDbContext>(
         try
         {
             await dbContext.SaveChangesAsync(ct);
-            return true;
+            return SchedulerClaimResult.Acquired;
         }
         catch (DbUpdateException)
         {
-            if (await dbContext.Set<DbSchedulerEventApplication>()
-                    .AnyAsync(x => x.ProviderName == providerName &&
-                                   x.RegistrationName == registrationName &&
-                                   x.TenantId == tenantId &&
-                                   x.EventId == eventId,
-                        CancellationToken.None))
+            var winner = await application.AsNoTracking().SingleOrDefaultAsync(ct);
+            if (winner is null)
             {
-                return false;
+                throw;
             }
 
-            throw;
+            return winner.CompletedAtUtc is null ? SchedulerClaimResult.Busy : SchedulerClaimResult.Completed;
         }
     }
 
-    public async Task CompleteAsync(
+    public async Task<bool> TryCompleteAsync(
         string providerName,
         string registrationName,
         Guid tenantId,
@@ -99,20 +91,17 @@ internal sealed class EfCoreSchedulerEventApplicationStore<TDbContext>(
         await using var scope = scopeFactory.CreateAsyncScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<TDbContext>();
 
-        var entity = await dbContext.Set<DbSchedulerEventApplication>()
-            .SingleOrDefaultAsync(x => x.ProviderName == providerName &&
-                                       x.RegistrationName == registrationName &&
-                                       x.TenantId == tenantId &&
-                                       x.EventId == eventId &&
-                                       x.ClaimId == claimId,
-                ct);
-        if (entity is null)
-        {
-            return;
-        }
-
-        entity.CompletedAtUtc = DateTime.UtcNow;
-        await dbContext.SaveChangesAsync(ct);
+        // Compare ownership in the write itself. A timed-out worker may return after takeover.
+        var now = DateTime.UtcNow;
+        var updated = await dbContext.Set<DbSchedulerEventApplication>()
+            .Where(x => x.ProviderName == providerName &&
+                        x.RegistrationName == registrationName &&
+                        x.TenantId == tenantId &&
+                        x.EventId == eventId &&
+                        x.ClaimId == claimId &&
+                        x.CompletedAtUtc == null)
+            .ExecuteUpdateAsync(updates => updates.SetProperty(x => x.CompletedAtUtc, now), ct);
+        return updated == 1;
     }
 
     public async Task AbandonAsync(
@@ -126,20 +115,13 @@ internal sealed class EfCoreSchedulerEventApplicationStore<TDbContext>(
         await using var scope = scopeFactory.CreateAsyncScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<TDbContext>();
 
-        var entity = await dbContext.Set<DbSchedulerEventApplication>()
-            .SingleOrDefaultAsync(x => x.ProviderName == providerName &&
-                                       x.RegistrationName == registrationName &&
-                                       x.TenantId == tenantId &&
-                                       x.EventId == eventId &&
-                                       x.ClaimId == claimId &&
-                                       x.CompletedAtUtc == null,
-                ct);
-        if (entity is null)
-        {
-            return;
-        }
-
-        dbContext.Remove(entity);
-        await dbContext.SaveChangesAsync(ct);
+        await dbContext.Set<DbSchedulerEventApplication>()
+            .Where(x => x.ProviderName == providerName &&
+                        x.RegistrationName == registrationName &&
+                        x.TenantId == tenantId &&
+                        x.EventId == eventId &&
+                        x.ClaimId == claimId &&
+                        x.CompletedAtUtc == null)
+            .ExecuteDeleteAsync(ct);
     }
 }

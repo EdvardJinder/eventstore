@@ -17,7 +17,7 @@ internal sealed class EventSchedulerActionRegistration<TEvent, TProvider>(
 
     public Type EventType => typeof(TEvent);
 
-    public async Task ApplyAsync(
+    public async Task<bool> TryApplyAsync(
         IEvent @event,
         IServiceProvider serviceProvider,
         ISchedulerEventApplicationStore applicationStore,
@@ -25,16 +25,16 @@ internal sealed class EventSchedulerActionRegistration<TEvent, TProvider>(
     {
         var typedEvent = (IEvent<TEvent>)@event;
         var claimId = Guid.NewGuid();
-        var shouldApply = await applicationStore.TryClaimAsync(
+        var claim = await applicationStore.TryClaimAsync(
             ProviderName,
             RegistrationName,
             typedEvent.TenantId,
             typedEvent.Id,
             claimId,
             ct);
-        if (!shouldApply)
+        if (claim != SchedulerClaimResult.Acquired)
         {
-            return;
+            return claim == SchedulerClaimResult.Completed;
         }
 
         try
@@ -54,7 +54,7 @@ internal sealed class EventSchedulerActionRegistration<TEvent, TProvider>(
             throw;
         }
 
-        await applicationStore.CompleteAsync(
+        return await applicationStore.TryCompleteAsync(
             ProviderName,
             RegistrationName,
             typedEvent.TenantId,

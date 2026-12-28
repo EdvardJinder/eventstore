@@ -1,8 +1,15 @@
 namespace EventStoreCore.Scheduling;
 
+internal enum SchedulerClaimResult
+{
+    Busy,
+    Acquired,
+    Completed
+}
+
 internal interface ISchedulerEventApplicationStore
 {
-    Task<bool> TryClaimAsync(
+    Task<SchedulerClaimResult> TryClaimAsync(
         string providerName,
         string registrationName,
         Guid tenantId,
@@ -10,7 +17,7 @@ internal interface ISchedulerEventApplicationStore
         Guid claimId,
         CancellationToken ct);
 
-    Task CompleteAsync(
+    Task<bool> TryCompleteAsync(
         string providerName,
         string registrationName,
         Guid tenantId,
