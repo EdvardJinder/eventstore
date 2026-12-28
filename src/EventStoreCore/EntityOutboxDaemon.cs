@@ -201,7 +201,9 @@ public sealed class EntityOutboxDaemon<TDbContext>(
                 }
                 catch (Exception ex)
                 {
-                    if (registration.Options.UnknownEventPolicy == UnknownEventPolicy.Skip)
+                    // A known legacy conversion failure must not be acknowledged as an unknown type.
+                    var legacy = reader.LegacySchemaVersion(message).HasValue;
+                    if (!legacy && registration.Options.UnknownEventPolicy == UnknownEventPolicy.Skip)
                     {
                         Complete(checkpoint, message.Sequence);
                         processed++;
@@ -209,7 +211,7 @@ public sealed class EntityOutboxDaemon<TDbContext>(
                         continue;
                     }
 
-                    if (registration.Options.UnknownEventPolicy == UnknownEventPolicy.Custom)
+                    if (!legacy && registration.Options.UnknownEventPolicy == UnknownEventPolicy.Custom)
                     {
                         var handler = registration.Options.UnknownEventHandler
                             ?? throw new InvalidOperationException(

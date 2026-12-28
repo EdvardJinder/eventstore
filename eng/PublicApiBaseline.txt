@@ -740,6 +740,7 @@ EventStoreCore|M:EventStoreCore.IEntityOutboxBuilder.AddEvent``1
 EventStoreCore|M:EventStoreCore.IEntityOutboxBuilder.AddEvent``1(System.String,System.Action{EventStoreCore.IEventTypeBuilder{``0}})
 EventStoreCore|M:EventStoreCore.IEntityOutboxBuilder.AddEvent``1(System.String)
 EventStoreCore|M:EventStoreCore.IEntityOutboxBuilder.For``1
+EventStoreCore|M:EventStoreCore.IEntityOutboxBuilder.UseLegacySchema(System.String,System.Int64,System.Int32)
 EventStoreCore|M:EventStoreCore.IEntityOutboxChangeBuilder`1.Added(System.Func{EventStoreCore.EntityChange{`0},System.Collections.Generic.IReadOnlyCollection{System.Object}})
 EventStoreCore|M:EventStoreCore.IEntityOutboxChangeBuilder`1.Added(System.Func{EventStoreCore.EntityChange{`0},System.Object})
 EventStoreCore|M:EventStoreCore.IEntityOutboxChangeBuilder`1.Deleted(System.Func{EventStoreCore.EntityChange{`0},System.Collections.Generic.IReadOnlyCollection{System.Object}})

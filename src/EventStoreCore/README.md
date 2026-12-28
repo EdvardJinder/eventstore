@@ -259,9 +259,25 @@ You can register `AddEntityOutbox` and `AddEventStore` in either order. Both
 use the same event names, aliases and upcasters. When both register a type
 under the same name, the event store selects the stream schema version.
 Outbox rows have no numeric schema version, so the outbox reader uses names,
-aliases and name-based upcasters. If older outbox payloads relied on stream
-schema conversion, check them before upgrading. Use distinct logical names
-for different outbox payload shapes.
+aliases and name-based upcasters. Use distinct logical names for different
+outbox payload shapes.
+
+If you relied on numeric stream upcasters in 1.0.2-beta.3, stop old writers
+and verify the historical payloads before starting the new dispatcher. For
+example, when every `work` message through outbox sequence 42 is version 1
+and later messages have the current format, reuse the numeric upcasters
+registered for `work` in `AddEventStore`:
+
+```csharp
+services.AddEntityOutbox<AppDbContext>(outbox =>
+    outbox.UseLegacySchema("work", throughSequence: 42, schemaVersion: 1));
+```
+
+This opt-in rule applies to one canonical name in one context across all
+tenants. It changes reads through the inclusive boundary, leaving writes
+and persisted data unchanged. Missing or failing conversions stop dispatch
+at that message, even with `Skip` or `Custom`. Mixed formats without a
+verified boundary require an application-specific data migration.
 
 Database migrations should add `Events.SchemaVersion` and
 `Snapshots.SchemaVersion` as non-null integers defaulting to `1`, alongside the

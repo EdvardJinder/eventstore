@@ -20,6 +20,10 @@ public sealed class OutboxSubscriptionRegistrationOptions
     public string? Name { get; set; }
 
     /// <summary>Gets or sets the behavior for events that cannot be materialized.</summary>
+    /// <remarks>
+    /// Messages selected by <see cref="IEntityOutboxBuilder.UseLegacySchema" /> are known events.
+    /// Conversion failures stop delivery even under Skip or Custom. Quarantine still dead-letters them.
+    /// </remarks>
     public UnknownEventPolicy UnknownEventPolicy { get; set; } = UnknownEventPolicy.Fail;
 
     internal Func<UnknownOutboxEventContext, CancellationToken, ValueTask>? UnknownEventHandler { get; private set; }
@@ -63,6 +67,7 @@ public sealed class OutboxSubscriptionRegistrationOptions
     /// <summary>
     /// Configures a custom handler for events that cannot be materialized.
     /// The checkpoint advances after the handler completes successfully.
+    /// Explicit legacy schema conversion failures bypass this handler.
     /// </summary>
     /// <param name="handler">The custom unknown-event handler.</param>
     public void HandleUnknown(

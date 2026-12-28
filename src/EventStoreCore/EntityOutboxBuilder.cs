@@ -12,6 +12,7 @@ internal sealed class EntityOutboxBuilder<TDbContext> : IEntityOutboxBuilder
     private readonly IServiceCollection _services;
     private readonly HashSet<Type> _configuredHere = [];
     private readonly Dictionary<Type, IEntityOutboxRegistration> _registrations = [];
+    private readonly Dictionary<string, LegacyOutboxSchema> _legacySchemas = new(StringComparer.OrdinalIgnoreCase);
 
     internal EntityOutboxBuilder(
         IServiceCollection services,
@@ -21,6 +22,7 @@ internal sealed class EntityOutboxBuilder<TDbContext> : IEntityOutboxBuilder
         if (previous is not null)
         {
             _registrations = new(previous.Registrations);
+            _legacySchemas = new(previous.LegacySchemas, StringComparer.OrdinalIgnoreCase);
             SerializerOptions = new(previous.SerializerOptions);
         }
     }
@@ -71,9 +73,27 @@ internal sealed class EntityOutboxBuilder<TDbContext> : IEntityOutboxBuilder
         return this;
     }
 
+    public IEntityOutboxBuilder UseLegacySchema(string eventTypeName, long throughSequence, int schemaVersion)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(eventTypeName);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(throughSequence);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(schemaVersion);
+
+        var name = eventTypeName.Trim();
+        var rule = new LegacyOutboxSchema(throughSequence, schemaVersion);
+        if (_legacySchemas.TryGetValue(name, out var previous) && previous != rule)
+        {
+            throw new InvalidOperationException(
+                $"A different legacy schema is already configured for '{name}' in outbox context '{typeof(TDbContext)}'.");
+        }
+
+        _legacySchemas[name] = rule;
+        return this;
+    }
+
     internal EntityOutboxRegistry<TDbContext> Build()
     {
-        return new EntityOutboxRegistry<TDbContext>(_registrations, SerializerOptions);
+        return new EntityOutboxRegistry<TDbContext>(_registrations, SerializerOptions, _legacySchemas);
     }
 }
 
@@ -185,12 +205,34 @@ internal sealed class EntityOutboxEntityBuilder<TEntity> :
     }
 }
 
+internal sealed record LegacyOutboxSchema(long ThroughSequence, int SchemaVersion);
+
 internal sealed class EntityOutboxRegistry<TDbContext>(
     IReadOnlyDictionary<Type, IEntityOutboxRegistration> registrations,
-    JsonSerializerOptions serializerOptions)
+    JsonSerializerOptions serializerOptions,
+    IReadOnlyDictionary<string, LegacyOutboxSchema> legacySchemas)
     where TDbContext : DbContext
 {
     internal IReadOnlyDictionary<Type, IEntityOutboxRegistration> Registrations { get; } = registrations;
+
+    internal IReadOnlyDictionary<string, LegacyOutboxSchema> LegacySchemas { get; } = legacySchemas;
+
+    // Defer validation until the shared event registry includes every module, in either registration order.
+    internal IReadOnlyDictionary<string, LegacyOutboxSchema> GetValidatedLegacySchemas(EventTypeRegistry eventTypes)
+    {
+        foreach (var (name, rule) in LegacySchemas)
+        {
+            if (!eventTypes.TryGetType(name, out var eventType) ||
+                rule.SchemaVersion >= eventTypes.ResolveSchemaVersion(eventType))
+            {
+                throw new InvalidOperationException(
+                    $"Legacy outbox schema {rule.SchemaVersion} for '{name}' in '{typeof(TDbContext)}' requires " +
+                    "a canonical event name with a newer version registered in AddEventStore.");
+            }
+        }
+
+        return LegacySchemas;
+    }
 
     internal JsonSerializerOptions SerializerOptions { get; } = serializerOptions;
 
