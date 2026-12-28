@@ -11,14 +11,23 @@ public static class ModelBuilderExtensions
     /// <summary>
     /// Configures the event store schema using SQL Server column types and commit-order lock metadata.
     /// </summary>
+    /// <remarks>
+    /// Logical event names retain the <c>nvarchar(max)</c> storage used in 1.0.1.
+    /// The sequence index includes the full name as a non-key column.
+    /// </remarks>
     /// <param name="modelBuilder">The model builder.</param>
     public static void UseEventStore(this ModelBuilder modelBuilder)
     {
-        global::EventStoreCore.ModelBuilderExtensions.ConfigureEventStoreModel(modelBuilder);
+        // A string index key would cause EF to narrow existing names to nvarchar(450).
+        global::EventStoreCore.ModelBuilderExtensions.ConfigureEventStoreModel(modelBuilder,
+            entity => entity.HasIndex(e => e.Sequence).IncludeProperties(e => e.TypeName));
         ConfigureCommitOrderedSequences(modelBuilder, includesEvents: true, includesOutbox: false);
 
         modelBuilder.Entity<DbEvent>(entity =>
         {
+            entity.Property(e => e.TypeName)
+                .HasColumnType("nvarchar(max)");
+
             entity.Property(e => e.Data)
                 .HasColumnType("nvarchar(max)");
 

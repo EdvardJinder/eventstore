@@ -1,10 +1,12 @@
 using EventStoreCore;
+using EventStoreCore.Abstractions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.EntityFrameworkCore.Migrations.Operations;
 using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.Extensions.DependencyInjection;
 using PostgresExtensions = EventStoreCore.Postgres.ModelBuilderExtensions;
 using SqliteExtensions = EventStoreCore.Sqlite.ModelBuilderExtensions;
 using SqlServerExtensions = EventStoreCore.SqlServer.ModelBuilderExtensions;
@@ -66,6 +68,105 @@ public sealed class RelationalMigrationUpgradeTests :
                     options => new CurrentSqlServerContext(options),
                 _ => throw new ArgumentOutOfRangeException(nameof(provider), provider, null)
             });
+    }
+
+    [Fact]
+    public async Task SqlServer_upgrade_preserves_long_event_names_and_filters_on_the_full_name()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var prefix = new string('å', 450);
+        var name = prefix + "x";
+        var otherName = prefix + new string('y', 3551);
+        await using var services = new ServiceCollection()
+            .AddEventStore(builder =>
+            {
+                builder.AddEvent<BoundaryEvent>(prefix);
+                builder.AddEvent<MigrationEvent>(name);
+                builder.AddEvent<LongEvent>(otherName);
+            })
+            .BuildServiceProvider();
+        var options = new DbContextOptionsBuilder()
+            .UseSqlServer(_sqlServerFixture.ConnectionString)
+            .UseApplicationServiceProvider(services)
+            .Options;
+        var streamId = Guid.NewGuid();
+        IModel legacyModel;
+        DbEvent[] history;
+        await using (var legacy = new SqlServer101Context(options))
+        {
+            await legacy.Database.EnsureDeletedAsync(ct);
+            await legacy.Database.EnsureCreatedAsync(ct);
+            legacyModel = legacy.GetService<IDesignTimeModel>().Model;
+            legacy.Streams.StartStream(streamId, events:
+                [new BoundaryEvent(), new MigrationEvent("before"), new LongEvent()]);
+            await legacy.SaveChangesAsync(ct);
+            history = await legacy.Events.AsNoTracking().OrderBy(e => e.Version).ToArrayAsync(ct);
+            Assert.Equal([prefix, name, otherName], history.Select(e => e.TypeName));
+        }
+
+        await using var current = new CurrentSqlServerContext(options);
+        var currentModel = current.GetService<IDesignTimeModel>().Model;
+        var operations = await ApplyGeneratedMigrationAsync(current, legacyModel, currentModel, ct);
+        Assert.DoesNotContain(operations.OfType<AlterColumnOperation>(),
+            column => column.Table == "Events" && column.Name == nameof(DbEvent.TypeName));
+        var indexes = currentModel.FindEntityType(typeof(DbEvent))!.GetIndexes().ToArray();
+        Assert.DoesNotContain(indexes, index => index.Properties.Any(p => p.Name == nameof(DbEvent.TypeName)));
+        var sequenceIndex = Assert.Single(indexes, index =>
+            index.Properties.Select(p => p.Name).SequenceEqual([nameof(DbEvent.Sequence)]));
+        Assert.Equal([nameof(DbEvent.TypeName)], SqlServerIndexExtensions.GetIncludeProperties(sequenceIndex));
+
+        var stream = await current.Streams.FetchForReadingAsync(streamId, ct);
+        Assert.NotNull(stream);
+        Assert.Equal(history.Select(e => (e.EventId, e.Sequence, e.Version, e.TypeName)),
+            stream.Events.Select(e => (e.Id, e.Sequence, e.Version, e.TypeName)));
+
+        await current.Streams.AppendAsync(streamId, ExpectedVersion.Exact(3),
+            [new MigrationEvent("after"), new LongEvent()], ct);
+        var matches = await current.EventLog.ReadPageAsync(new EventLogReadOptions { EventTypes = [name] }, ct);
+        Assert.Equal(["before", "after"], matches.Events.Select(e => Assert.IsType<MigrationEvent>(e.Data).Value));
+        Assert.All(matches.Events, e => Assert.Equal(name, e.TypeName));
+        var others = await current.EventLog.ReadPageAsync(new EventLogReadOptions { EventTypes = [otherName] }, ct);
+        Assert.Equal([3L, 5L], others.Events.Select(e => e.Version));
+        Assert.All(others.Events, e => Assert.Equal(otherName, e.TypeName));
+    }
+
+    [Fact]
+    public async Task SqlServer_upgrade_from_beta_widens_indexed_event_names_and_preserves_history()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var name = new string('x', 451);
+        await using var services = new ServiceCollection()
+            .AddEventStore(builder => builder.AddEvent<LongEvent>(name))
+            .BuildServiceProvider();
+        var options = new DbContextOptionsBuilder()
+            .UseSqlServer(_sqlServerFixture.ConnectionString)
+            .UseApplicationServiceProvider(services)
+            .Options;
+        var streamId = Guid.NewGuid();
+        IModel betaModel;
+        await using (var beta = new BetaSqlServerContext(options))
+        {
+            await beta.Database.EnsureDeletedAsync(ct);
+            await beta.Database.EnsureCreatedAsync(ct);
+            betaModel = beta.GetService<IDesignTimeModel>().Model;
+            beta.Streams.StartStream(streamId, events: [new MigrationEvent("before")]);
+            await beta.SaveChangesAsync(ct);
+        }
+
+        await using var current = new CurrentSqlServerContext(options);
+        var currentModel = current.GetService<IDesignTimeModel>().Model;
+        var operations = await ApplyGeneratedMigrationAsync(current, betaModel, currentModel, ct);
+        var change = Assert.Single(operations.OfType<AlterColumnOperation>(),
+            column => column.Table == "Events" && column.Name == nameof(DbEvent.TypeName));
+        Assert.Equal("nvarchar(450)", change.OldColumn.ColumnType);
+        Assert.Equal("nvarchar(max)", change.ColumnType);
+
+        await current.Streams.AppendAsync(streamId, ExpectedVersion.Exact(1), [new LongEvent()], ct);
+        var stream = await current.Streams.FetchForReadingAsync(streamId, ct);
+        Assert.NotNull(stream);
+        Assert.Collection(stream.Events,
+            first => Assert.Equal("before", Assert.IsType<MigrationEvent>(first.Data).Value),
+            second => Assert.Equal(name, second.TypeName));
     }
 
     [Fact]
@@ -323,6 +424,32 @@ public sealed class RelationalMigrationUpgradeTests :
     }
 
     private sealed record MigrationEvent(string Value);
+    private sealed record BoundaryEvent;
+    private sealed record LongEvent;
+
+    // Keep the 1.0.1 stream/event schema independent of the current provider's indexes.
+    private sealed class SqlServer101Context(DbContextOptions options) : DbContext(options)
+    {
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var streams = modelBuilder.Entity<DbStream>().ToTable("Streams");
+            streams.HasKey(s => new { s.Id, s.StreamType, s.TenantId });
+            streams.HasMany(s => s.Events).WithOne()
+                .HasForeignKey(e => new { e.StreamId, e.StreamType, e.TenantId });
+
+            var events = modelBuilder.Entity<DbEvent>().ToTable("Events");
+            events.HasKey(e => new { e.StreamId, e.StreamType, e.TenantId, e.Version });
+            events.HasAlternateKey(e => e.EventId);
+            events.Property(e => e.Sequence).ValueGeneratedOnAdd();
+            events.Property(e => e.TypeName).HasColumnType("nvarchar(max)").HasDefaultValue(string.Empty);
+            events.HasIndex(e => new { e.TenantId, e.StreamType, e.Type });
+            events.Ignore(e => e.Actor);
+            events.Ignore(e => e.CausationId);
+            events.Ignore(e => e.CorrelationId);
+            events.Ignore(e => e.Headers);
+            events.Ignore(e => e.SchemaVersion);
+        }
+    }
 
     private abstract class MigrationContractContext(DbContextOptions options)
         : DbContext(options)
@@ -378,13 +505,23 @@ public sealed class RelationalMigrationUpgradeTests :
         }
     }
 
-    private sealed class PreviousSqlServerContext(DbContextOptions options)
+    private class BetaSqlServerContext(DbContextOptions options)
         : MigrationContractContext(options)
     {
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
-            SqlServerExtensions.UseEventStore(modelBuilder);
+            // Both previous schemas indexed (TypeName, Sequence) on SQL Server.
+            ModelBuilderExtensions.ConfigureEventStoreModel(modelBuilder);
             SqlServerExtensions.UseEntityOutbox(modelBuilder);
+        }
+    }
+
+    private sealed class PreviousSqlServerContext(DbContextOptions options)
+        : BetaSqlServerContext(options)
+    {
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            base.OnModelCreating(modelBuilder);
             ConfigurePreviousEventKey(modelBuilder);
         }
     }

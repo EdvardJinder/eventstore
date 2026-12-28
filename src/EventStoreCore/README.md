@@ -167,9 +167,10 @@ participate in the same provider lock contract. No schema migration is needed,
 but sequence-allocating transactions are serialized until commit.
 
 Add an application migration that makes `Events.Sequence` the generated primary
-key and adds the unique stream-identity/version index plus the tenant,
-stream-type, and event-type sequence indexes when upgrading an existing
-database.
+key and adds the unique stream-identity/version index plus the tenant and
+stream-type sequence indexes when upgrading an existing database. For event
+type filters, PostgreSQL and SQLite index `(TypeName, Sequence)`. SQL Server
+uses `(Sequence) INCLUDE (TypeName)` to keep `Events.TypeName` as `nvarchar(max)`.
 
 ## Event metadata
 
