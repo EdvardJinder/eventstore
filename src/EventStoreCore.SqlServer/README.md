@@ -55,6 +55,12 @@ calling `UseEventStore()`.
   gaps but lower sequences cannot commit late.
 - Inline projections share the append transaction. Subscription and eventual
   projection delivery is at-least-once.
+- With `MultipleActiveResultSets=true` (MARS), EF Core transactions lack savepoints.
+  The subscription daemon processes and checkpoints one event per transaction,
+  even with larger batch or checkpoint settings. If a handler saves a row on
+  the supplied context and then fails, the daemon rolls back that transaction
+  before recording the fault. Leave MARS disabled for multi-event batches.
+  Check earlier failed deliveries for partial writes before replaying them.
 - Daemons require an application-provided `IDistributedLockProvider`.
 
 Provider-specific database migrations remain application owned. Review generated
