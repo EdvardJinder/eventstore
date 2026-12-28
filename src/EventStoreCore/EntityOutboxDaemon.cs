@@ -28,6 +28,17 @@ public sealed class EntityOutboxDaemon<TDbContext>(
     private readonly EntityOutboxOptions _options = options.Value;
 
     /// <inheritdoc />
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// A registered checkpoint name exceeds the provider's limit.
+    /// </exception>
+    public override async Task StartAsync(CancellationToken cancellationToken)
+    {
+        await CheckpointNames.ValidateAsync<TDbContext, DbOutboxSubscription>(
+            serviceProvider, serviceProvider.GetServices<OutboxSubscriptionRegistration>().Select(r => r.Name));
+        await base.StartAsync(cancellationToken);
+    }
+
+    /// <inheritdoc />
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var registrations = serviceProvider
@@ -122,12 +133,9 @@ public sealed class EntityOutboxDaemon<TDbContext>(
         var startedAt = timeProvider.GetTimestamp();
         using var activity = EventStoreDaemonDiagnostics.StartBatch(name, "outbox-subscription");
 
-        var checkpoint = await dbContext.Set<DbOutboxSubscription>().FirstOrDefaultAsync(
-            row =>
-                row.SubscriptionAssemblyQualifiedName == name &&
-                row.CheckpointScope == checkpointScope.Scope &&
-                row.TenantId == checkpointScope.TenantId,
-            ct);
+        var checkpoint = await dbContext.Set<DbOutboxSubscription>()
+            .WithName(name)
+            .FirstOrDefaultAsync(row => row.CheckpointScope == checkpointScope.Scope && row.TenantId == checkpointScope.TenantId, ct);
 
         if (checkpoint is null)
         {
@@ -304,10 +312,9 @@ public sealed class EntityOutboxDaemon<TDbContext>(
             .Distinct()
             .ToListAsync(ct);
         var checkpointTenants = await dbContext.Set<DbOutboxSubscription>()
+            .WithName(name)
             .AsNoTracking()
-            .Where(row =>
-                row.SubscriptionAssemblyQualifiedName == name &&
-                row.CheckpointScope == CheckpointScope.Tenant)
+            .Where(row => row.CheckpointScope == CheckpointScope.Tenant)
             .Select(row => row.TenantId)
             .Distinct()
             .ToListAsync(ct);

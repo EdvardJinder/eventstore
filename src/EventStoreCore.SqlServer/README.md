@@ -102,6 +102,47 @@ Keep existing messages, sequence values and subscription checkpoints intact.
 Check for `DATALENGTH(TypeName) > 900` in `OutboxMessages` before any downgrade
 that would restore the old column width.
 
+## Upgrading checkpoint names
+
+SQL Server compares checkpoint names ordinally. Ordinary subscriptions and
+projections named `pay`, `PAY` and `pay ` have independent positions. Outbox
+registration continues to trim explicit names, so `pay ` and `pay` refer to
+one registration name. Use the trimmed name when calling the outbox manager.
+
+The limit is 500 UTF-16 code units (`string.Length`) for each effective name,
+including defaults derived from CLR types. A daemon rejects an oversized name
+with `ArgumentOutOfRangeException` at startup. Inline projections check before
+applying any events. Use shorter explicit names where needed and migrate
+existing checkpoint identities before renaming a consumer.
+
+When upgrading from 1.0.1 or a beta, stop the daemons and inline writers.
+Generate and review an application EF Core migration before deploying the new
+code. Check `Subscriptions` and `ProjectionStatuses` for `UseEventStore()`, and
+`OutboxSubscriptions` for `UseEntityOutbox()`.
+
+1. Drop the old clustered primary keys. Keep the existing rows, positions,
+   scopes, tenant IDs and failure metadata.
+2. Set `SubscriptionAssemblyQualifiedName` in both subscription tables and
+   `ProjectionName` in `ProjectionStatuses` to `nvarchar(500)` with collation
+   `Latin1_General_100_BIN2`.
+3. Add a persisted computed `NameLength` column to each table using
+   `ISNULL(DATALENGTH([name column]) / 2, 0)`. Binary collation alone still
+   pads trailing spaces during comparisons.
+4. Create nonclustered primary keys on the name, `CheckpointScope`, `TenantId`
+   and `NameLength`, in that order. The maximum key size is 1,024 bytes,
+   within the 1,700-byte nonclustered limit on SQL Server 2016 and later.
+
+Apply the migration before restarting consumers. For direct EF `Find` calls
+include `name.Length` as the fourth key value. Direct queries and updates by
+name must also compare `NameLength`. The built-in managers do this for you.
+
+Migration preserves each stored checkpoint. If several consumers previously
+shared a row, their separate delivery histories cannot be inferred. Check for
+missing or duplicate effects before restarting, replaying or rebuilding.
+Before downgrading, check for collisions under the old collation and for
+names exceeding 440 UTF-16 code units. Either can prevent restoration of the
+old 900-byte clustered keys.
+
 ## Upgrading scheduler names
 
 `UseEventStore()` configures the `SchedulerEventApplications` table. Provider

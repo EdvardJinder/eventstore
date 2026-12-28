@@ -75,6 +75,8 @@ public class ProviderModelConfigurationTests
 
         using var context = new PostgresContext(options);
         AssertOriginalSchedulerKey(context);
+        AssertOriginalCheckpointKey<DbSubscription>(context);
+        AssertOriginalCheckpointKey<DbProjectionStatus>(context);
         var entityType = context.Model.FindEntityType(typeof(DbEvent));
         var property = entityType?.FindProperty(nameof(DbEvent.Data));
         var snapshotEntityType = context.Model.FindEntityType(typeof(DbSnapshot));
@@ -124,6 +126,8 @@ public class ProviderModelConfigurationTests
 
         using var context = new SqliteContext(options);
         AssertOriginalSchedulerKey(context);
+        AssertOriginalCheckpointKey<DbSubscription>(context);
+        AssertOriginalCheckpointKey<DbProjectionStatus>(context);
         var eventType = context.Model.FindEntityType(typeof(DbEvent));
         var snapshotType = context.Model.FindEntityType(typeof(DbSnapshot));
 
@@ -131,6 +135,13 @@ public class ProviderModelConfigurationTests
         Assert.Equal("TEXT", eventType?.FindProperty(nameof(DbEvent.Headers))?.GetColumnType());
         Assert.Equal("TEXT", snapshotType?.FindProperty(nameof(DbSnapshot.Data))?.GetColumnType());
         Assert.Null(context.Model.FindAnnotation(SequenceCommitOrder.AcquireLockSqlAnnotation));
+    }
+
+    private static void AssertOriginalCheckpointKey<TEntity>(DbContext context)
+    {
+        var entity = context.Model.FindEntityType(typeof(TEntity))!;
+        Assert.Equal(3, entity.FindPrimaryKey()!.Properties.Count);
+        Assert.Null(entity.FindProperty("NameLength"));
     }
 
     private static void AssertOriginalSchedulerKey(DbContext context)
@@ -150,6 +161,7 @@ public class ProviderModelConfigurationTests
             .Options;
 
         using var context = new PostgresOutboxContext(options);
+        AssertOriginalCheckpointKey<DbOutboxSubscription>(context);
         var outbox = context.GetService<IDesignTimeModel>().Model.FindEntityType(typeof(DbOutboxMessage))!;
 
         Assert.Equal("jsonb", outbox.FindProperty(nameof(DbOutboxMessage.Data))?.GetColumnType());
@@ -201,6 +213,7 @@ public class ProviderModelConfigurationTests
             .Options;
 
         using var context = new SqliteOutboxContext(options);
+        AssertOriginalCheckpointKey<DbOutboxSubscription>(context);
         var outbox = context.Model.FindEntityType(typeof(DbOutboxMessage));
 
         Assert.Equal("TEXT", outbox?.FindProperty(nameof(DbOutboxMessage.Data))?.GetColumnType());

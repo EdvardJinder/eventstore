@@ -409,10 +409,8 @@ public sealed class EntityOutboxManager<TDbContext> : IOutboxSubscriptionManager
         bool asNoTracking)
     {
         var query = _dbContext.Set<DbOutboxSubscription>()
-            .Where(status =>
-                status.SubscriptionAssemblyQualifiedName == subscriptionName &&
-                status.CheckpointScope == checkpointScope.Scope &&
-                status.TenantId == checkpointScope.TenantId);
+            .WithName(subscriptionName)
+            .Where(status => status.CheckpointScope == checkpointScope.Scope && status.TenantId == checkpointScope.TenantId);
         return asNoTracking ? query.AsNoTracking() : query;
     }
 

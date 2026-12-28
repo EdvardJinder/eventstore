@@ -153,10 +153,9 @@ public sealed class ProjectionManager<TDbContext> : IProjectionManager
 
         var existingTenantScopeIds = _options.CheckpointScope == CheckpointScope.Tenant
             ? await _dbContext.Set<DbProjectionStatus>()
+                .WithName(projectionName)
                 .AsNoTracking()
-                .Where(s =>
-                    s.ProjectionName == projectionName &&
-                    s.CheckpointScope == CheckpointScope.Tenant)
+                .Where(s => s.CheckpointScope == CheckpointScope.Tenant)
                 .Select(s => s.TenantId)
                 .Distinct()
                 .ToListAsync(ct)
@@ -186,9 +185,8 @@ public sealed class ProjectionManager<TDbContext> : IProjectionManager
             }
 
             var statuses = await _dbContext.Set<DbProjectionStatus>()
-                .Where(s =>
-                    s.ProjectionName == projectionName &&
-                    s.CheckpointScope == _options.CheckpointScope)
+                .WithName(projectionName)
+                .Where(s => s.CheckpointScope == _options.CheckpointScope)
                 .ToListAsync(ct);
 
             if (_options.CheckpointScope == CheckpointScope.Global &&
@@ -496,10 +494,8 @@ public sealed class ProjectionManager<TDbContext> : IProjectionManager
         bool asNoTracking)
     {
         var query = _dbContext.Set<DbProjectionStatus>()
-            .Where(s =>
-                s.ProjectionName == projectionName &&
-                s.CheckpointScope == checkpointScope.Scope &&
-                s.TenantId == checkpointScope.TenantId);
+            .WithName(projectionName)
+            .Where(s => s.CheckpointScope == checkpointScope.Scope && s.TenantId == checkpointScope.TenantId);
 
         return asNoTracking ? query.AsNoTracking() : query;
     }

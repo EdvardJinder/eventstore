@@ -43,11 +43,24 @@ public sealed class SubscriptionDaemon<TDbContext>(
     private readonly IServiceProvider _serviceProvider = serviceProvider;
     private readonly IDistributedLockProvider _distributedLockProvider = distributedLockProvider;
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
+    private IReadOnlyList<SubscriptionRegistration>? _registrations;
+
+    /// <inheritdoc />
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// A registered checkpoint name exceeds the provider's limit.
+    /// </exception>
+    public override async Task StartAsync(CancellationToken cancellationToken)
+    {
+        _registrations = GetRegistrations();
+        await CheckpointNames.ValidateAsync<TDbContext, DbSubscription>(
+            _serviceProvider, _registrations.Select(r => r.Name));
+        await base.StartAsync(cancellationToken);
+    }
 
     /// <inheritdoc />
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        var registrations = GetRegistrations();
+        var registrations = _registrations ?? GetRegistrations();
 
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -213,11 +226,9 @@ public sealed class SubscriptionDaemon<TDbContext>(
         try
         {
             var subscriptionSet = dbContext.Set<DbSubscription>();
-            var subscription = await subscriptionSet.FirstOrDefaultAsync(
-                s => s.SubscriptionAssemblyQualifiedName == name &&
-                    s.CheckpointScope == checkpointScope.Scope &&
-                    s.TenantId == checkpointScope.TenantId,
-                stoppingToken);
+            var checkpoint = subscriptionSet.WithName(name)
+                .Where(s => s.CheckpointScope == checkpointScope.Scope && s.TenantId == checkpointScope.TenantId);
+            var subscription = await checkpoint.FirstOrDefaultAsync(stoppingToken);
             var createdSubscription = false;
 
             if (subscription is null)
@@ -340,11 +351,7 @@ public sealed class SubscriptionDaemon<TDbContext>(
                     }
                     dbContext.ChangeTracker.Clear();
 
-                    subscription = await subscriptionSet.FirstOrDefaultAsync(
-                        s => s.SubscriptionAssemblyQualifiedName == name &&
-                            s.CheckpointScope == checkpointScope.Scope &&
-                            s.TenantId == checkpointScope.TenantId,
-                        stoppingToken)
+                    subscription = await checkpoint.FirstOrDefaultAsync(stoppingToken)
                         ?? new DbSubscription
                         {
                             SubscriptionAssemblyQualifiedName = name,
@@ -518,10 +525,9 @@ public sealed class SubscriptionDaemon<TDbContext>(
             .ToListAsync(cancellationToken);
 
         var checkpointTenantIds = await dbContext.Set<DbSubscription>()
+            .WithName(subscriptionName)
             .AsNoTracking()
-            .Where(s =>
-                s.SubscriptionAssemblyQualifiedName == subscriptionName &&
-                s.CheckpointScope == CheckpointScope.Tenant)
+            .Where(s => s.CheckpointScope == CheckpointScope.Tenant)
             .Select(s => s.TenantId)
             .Distinct()
             .ToListAsync(cancellationToken);

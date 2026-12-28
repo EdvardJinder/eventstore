@@ -15,7 +15,7 @@ public sealed class ProjectionInterceptor<TProjection, TSnapshot> : SaveChangesI
     where TProjection : IProjection<TSnapshot>, new()
     where TSnapshot : class, new()
 {
-    private static readonly ConditionalWeakTable<DbContext, List<DbEvent>> PendingEvents = new();
+    private readonly ConditionalWeakTable<DbContext, List<DbEvent>> _pendingEvents = new();
     private static readonly AsyncLocal<bool> SuppressStatusTracking = new();
 
     private readonly ProjectionOptions _options;
@@ -148,7 +148,7 @@ public sealed class ProjectionInterceptor<TProjection, TSnapshot> : SaveChangesI
 
         if (checkpointedEvents.Count > 0)
         {
-            var pending = PendingEvents.GetOrCreateValue(db);
+            var pending = _pendingEvents.GetOrCreateValue(db);
             pending.AddRange(checkpointedEvents);
         }
 
@@ -171,12 +171,12 @@ public sealed class ProjectionInterceptor<TProjection, TSnapshot> : SaveChangesI
             return result;
         }
 
-        if (!PendingEvents.TryGetValue(db, out var pendingEvents) || pendingEvents.Count == 0)
+        if (!_pendingEvents.TryGetValue(db, out var pendingEvents) || pendingEvents.Count == 0)
         {
             return result;
         }
 
-        PendingEvents.Remove(db);
+        _pendingEvents.Remove(db);
 
         if (await IsProjectionRebuildingAsync(db, cancellationToken))
         {
@@ -193,8 +193,8 @@ public sealed class ProjectionInterceptor<TProjection, TSnapshot> : SaveChangesI
         {
             var statusSet = db.Set<DbProjectionStatus>();
             var status = await statusSet
+                .WithName(_projectionName)
                 .FirstOrDefaultAsync(s =>
-                    s.ProjectionName == _projectionName &&
                     s.CheckpointScope == CheckpointScope.Global &&
                     s.TenantId == Guid.Empty,
                     cancellationToken);
@@ -255,7 +255,7 @@ public sealed class ProjectionInterceptor<TProjection, TSnapshot> : SaveChangesI
     {
         if (eventData.Context is DbContext db)
         {
-            PendingEvents.Remove(db);
+            _pendingEvents.Remove(db);
         }
     }
 
@@ -266,7 +266,7 @@ public sealed class ProjectionInterceptor<TProjection, TSnapshot> : SaveChangesI
     {
         if (eventData.Context is DbContext db)
         {
-            PendingEvents.Remove(db);
+            _pendingEvents.Remove(db);
         }
 
         return Task.CompletedTask;
@@ -277,9 +277,9 @@ public sealed class ProjectionInterceptor<TProjection, TSnapshot> : SaveChangesI
         try
         {
             var status = await db.Set<DbProjectionStatus>()
+                .WithName(_projectionName)
                 .AsNoTracking()
                 .FirstOrDefaultAsync(s =>
-                    s.ProjectionName == _projectionName &&
                     s.CheckpointScope == CheckpointScope.Global &&
                     s.TenantId == Guid.Empty,
                     ct);
