@@ -70,29 +70,30 @@ public sealed class RelationalMigrationUpgradeTests :
             });
     }
 
-    [Fact]
-    public async Task SqlServer_upgrade_preserves_long_event_names_and_filters_on_the_full_name()
+    [Theory]
+    [MemberData(nameof(ExistingProviders))]
+    public async Task Upgrade_from_101_preserves_long_event_names_and_pages_by_the_full_name(
+        MigrationProvider provider)
     {
         var ct = TestContext.Current.CancellationToken;
-        var prefix = new string('å', 450);
-        var name = prefix + "x";
-        var otherName = prefix + new string('y', 3551);
+        var postgres = provider == MigrationProvider.Postgres;
+        var (boundaryName, name, otherName) = LongEventNames(provider);
         await using var services = new ServiceCollection()
             .AddEventStore(builder =>
             {
-                builder.AddEvent<BoundaryEvent>(prefix);
+                builder.AddEvent<BoundaryEvent>(boundaryName);
                 builder.AddEvent<MigrationEvent>(name);
                 builder.AddEvent<LongEvent>(otherName);
             })
             .BuildServiceProvider();
-        var options = new DbContextOptionsBuilder()
-            .UseSqlServer(_sqlServerFixture.ConnectionString)
-            .UseApplicationServiceProvider(services)
-            .Options;
+        var optionsBuilder = new DbContextOptionsBuilder().UseApplicationServiceProvider(services);
+        var options = postgres
+            ? optionsBuilder.UseNpgsql(_postgresFixture.ConnectionString).Options
+            : optionsBuilder.UseSqlServer(_sqlServerFixture.ConnectionString).Options;
         var streamId = Guid.NewGuid();
         IModel legacyModel;
         DbEvent[] history;
-        await using (var legacy = new SqlServer101Context(options))
+        await using (var legacy = new EventStore101Context(options))
         {
             await legacy.Database.EnsureDeletedAsync(ct);
             await legacy.Database.EnsureCreatedAsync(ct);
@@ -101,19 +102,17 @@ public sealed class RelationalMigrationUpgradeTests :
                 [new BoundaryEvent(), new MigrationEvent("before"), new LongEvent()]);
             await legacy.SaveChangesAsync(ct);
             history = await legacy.Events.AsNoTracking().OrderBy(e => e.Version).ToArrayAsync(ct);
-            Assert.Equal([prefix, name, otherName], history.Select(e => e.TypeName));
+            Assert.Equal([boundaryName, name, otherName], history.Select(e => e.TypeName));
         }
 
-        await using var current = new CurrentSqlServerContext(options);
+        await using MigrationContractContext current = postgres
+            ? new CurrentPostgresContext(options)
+            : new CurrentSqlServerContext(options);
         var currentModel = current.GetService<IDesignTimeModel>().Model;
         var operations = await ApplyGeneratedMigrationAsync(current, legacyModel, currentModel, ct);
         Assert.DoesNotContain(operations.OfType<AlterColumnOperation>(),
             column => column.Table == "Events" && column.Name == nameof(DbEvent.TypeName));
-        var indexes = currentModel.FindEntityType(typeof(DbEvent))!.GetIndexes().ToArray();
-        Assert.DoesNotContain(indexes, index => index.Properties.Any(p => p.Name == nameof(DbEvent.TypeName)));
-        var sequenceIndex = Assert.Single(indexes, index =>
-            index.Properties.Select(p => p.Name).SequenceEqual([nameof(DbEvent.Sequence)]));
-        Assert.Equal([nameof(DbEvent.TypeName)], SqlServerIndexExtensions.GetIncludeProperties(sequenceIndex));
+        AssertEventNameIndex(currentModel, provider);
 
         var stream = await current.Streams.FetchForReadingAsync(streamId, ct);
         Assert.NotNull(stream);
@@ -122,12 +121,107 @@ public sealed class RelationalMigrationUpgradeTests :
 
         await current.Streams.AppendAsync(streamId, ExpectedVersion.Exact(3),
             [new MigrationEvent("after"), new LongEvent()], ct);
-        var matches = await current.EventLog.ReadPageAsync(new EventLogReadOptions { EventTypes = [name] }, ct);
-        Assert.Equal(["before", "after"], matches.Events.Select(e => Assert.IsType<MigrationEvent>(e.Data).Value));
-        Assert.All(matches.Events, e => Assert.Equal(name, e.TypeName));
+        var first = await current.EventLog.ReadPageAsync(
+            new EventLogReadOptions { EventTypes = [name], MaxCount = 1 }, ct);
+        var before = Assert.Single(first.Events);
+        Assert.Equal(name, before.TypeName);
+        Assert.Equal("before", Assert.IsType<MigrationEvent>(before.Data).Value);
+        Assert.True(first.HasMore);
+        var last = await current.EventLog.ReadPageAsync(new EventLogReadOptions
+        {
+            EventTypes = [name],
+            AfterSequence = first.NextSequence!.Value,
+            ThroughSequence = first.HeadSequence,
+            MaxCount = 1
+        }, ct);
+        var after = Assert.Single(last.Events);
+        Assert.Equal(name, after.TypeName);
+        Assert.Equal("after", Assert.IsType<MigrationEvent>(after.Data).Value);
+        Assert.False(last.HasMore);
         var others = await current.EventLog.ReadPageAsync(new EventLogReadOptions { EventTypes = [otherName] }, ct);
         Assert.Equal([3L, 5L], others.Events.Select(e => e.Version));
         Assert.All(others.Events, e => Assert.Equal(otherName, e.TypeName));
+    }
+
+    private static (string Boundary, string Name, string OtherName) LongEventNames(MigrationProvider provider)
+    {
+        if (provider == MigrationProvider.SqlServer)
+        {
+            var prefix = new string('å', 450);
+            return (prefix, prefix + "x", prefix + new string('y', 3551));
+        }
+
+        // A repeated character compresses enough to hide PostgreSQL's B-tree entry limit.
+        const string alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+        var ascii = new string(new Random(110).GetItems(alphabet.ToCharArray(), 4000));
+        return (ascii[..2700], ascii + "x", ascii + "y");
+    }
+
+    private static void AssertEventNameIndex(IModel model, MigrationProvider provider)
+    {
+        var indexes = model.FindEntityType(typeof(DbEvent))!.GetIndexes().ToArray();
+        if (provider == MigrationProvider.Postgres)
+        {
+            var nameIndex = Assert.Single(indexes, index =>
+                index.Properties.Any(p => p.Name == nameof(DbEvent.TypeName)));
+            Assert.Equal(nameof(DbEvent.TypeName), Assert.Single(nameIndex.Properties).Name);
+            Assert.Equal("hash", nameIndex.GetMethod());
+            return;
+        }
+
+        Assert.DoesNotContain(indexes, index => index.Properties.Any(p => p.Name == nameof(DbEvent.TypeName)));
+        var sequenceIndex = Assert.Single(indexes, index =>
+            index.Properties.Select(p => p.Name).SequenceEqual([nameof(DbEvent.Sequence)]));
+        Assert.Equal([nameof(DbEvent.TypeName)], SqlServerIndexExtensions.GetIncludeProperties(sequenceIndex));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Postgres_accepts_long_multibyte_names_after_migration(bool fromBeta)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        // Each CJK character takes three bytes in UTF-8.
+        var random = new Random(110);
+        var name = new string(Enumerable.Range(0, 1600)
+            .Select(_ => (char)random.Next(0x4E00, 0xA000)).ToArray());
+        await using var services = new ServiceCollection()
+            .AddEventStore(builder => builder.AddEvent<LongEvent>(name))
+            .BuildServiceProvider();
+        var options = new DbContextOptionsBuilder()
+            .UseNpgsql(_postgresFixture.ConnectionString)
+            .UseApplicationServiceProvider(services)
+            .Options;
+        await using var current = new CurrentPostgresContext(options);
+        await current.Database.EnsureDeletedAsync(ct);
+        await current.GetService<IRelationalDatabaseCreator>().CreateAsync(ct);
+        IModel? source = null;
+        if (fromBeta)
+        {
+            await using var beta = new BetaPostgresContext(options);
+            source = beta.GetService<IDesignTimeModel>().Model;
+            await ApplyGeneratedMigrationAsync(beta, null, source, ct);
+            beta.Streams.StartStream(Guid.NewGuid(), events: [new MigrationEvent("before")]);
+            await beta.SaveChangesAsync(ct);
+        }
+
+        var target = current.GetService<IDesignTimeModel>().Model;
+        var operations = await ApplyGeneratedMigrationAsync(current, source, target, ct);
+        current.Streams.StartStream(Guid.NewGuid(), events: [new LongEvent()]);
+        await current.SaveChangesAsync(ct);
+        var page = await current.EventLog.ReadPageAsync(new EventLogReadOptions { EventTypes = [name] }, ct);
+        Assert.Equal(name, Assert.Single(page.Events).TypeName);
+        Assert.Contains(operations.OfType<CreateIndexOperation>(),
+            index => index.Table == "Events" && index.Name == "IX_Events_TypeName");
+        if (fromBeta)
+        {
+            Assert.Contains(operations.OfType<DropIndexOperation>(),
+                index => index.Table == "Events" && index.Name == "IX_Events_TypeName_Sequence");
+            var all = await current.EventLog.ReadPageAsync(new EventLogReadOptions(), ct);
+            Assert.Collection(all.Events,
+                first => Assert.Equal("before", Assert.IsType<MigrationEvent>(first.Data).Value),
+                second => Assert.Equal(name, second.TypeName));
+        }
     }
 
     [Fact]
@@ -428,7 +522,7 @@ public sealed class RelationalMigrationUpgradeTests :
     private sealed record LongEvent;
 
     // Keep the 1.0.1 stream/event schema independent of the current provider's indexes.
-    private sealed class SqlServer101Context(DbContextOptions options) : DbContext(options)
+    private sealed class EventStore101Context(DbContextOptions options) : DbContext(options)
     {
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
@@ -441,7 +535,10 @@ public sealed class RelationalMigrationUpgradeTests :
             events.HasKey(e => new { e.StreamId, e.StreamType, e.TenantId, e.Version });
             events.HasAlternateKey(e => e.EventId);
             events.Property(e => e.Sequence).ValueGeneratedOnAdd();
-            events.Property(e => e.TypeName).HasColumnType("nvarchar(max)").HasDefaultValue(string.Empty);
+            events.Property(e => e.TypeName).HasColumnType(Database.IsNpgsql() ? "text" : "nvarchar(max)")
+                .HasDefaultValue(string.Empty);
+            if (Database.IsNpgsql())
+                events.Property(e => e.Data).HasColumnType("jsonb");
             events.HasIndex(e => new { e.TenantId, e.StreamType, e.Type });
             events.Ignore(e => e.Actor);
             events.Ignore(e => e.CausationId);
@@ -484,13 +581,26 @@ public sealed class RelationalMigrationUpgradeTests :
         }
     }
 
-    private sealed class PreviousPostgresContext(DbContextOptions options)
+    private class BetaPostgresContext(DbContextOptions options)
         : MigrationContractContext(options)
     {
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
-            PostgresExtensions.UseEventStore(modelBuilder);
+            // Both previous schemas used the default (TypeName, Sequence) B-tree.
+            ModelBuilderExtensions.ConfigureEventStoreModel(modelBuilder);
+            modelBuilder.Entity<DbEvent>().Property(e => e.Data).HasColumnType("jsonb");
+            modelBuilder.Entity<DbEvent>().Property(e => e.Headers).HasColumnType("jsonb");
+            modelBuilder.Entity<DbSnapshot>().Property(e => e.Data).HasColumnType("jsonb");
             PostgresExtensions.UseEntityOutbox(modelBuilder);
+        }
+    }
+
+    private sealed class PreviousPostgresContext(DbContextOptions options)
+        : BetaPostgresContext(options)
+    {
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            base.OnModelCreating(modelBuilder);
             ConfigurePreviousEventKey(modelBuilder);
         }
     }

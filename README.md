@@ -686,9 +686,11 @@ that append events or outbox messages short.
 Existing databases require an application-owned migration that makes
 `Events.Sequence` the generated primary key and adds the unique
 `(StreamId, StreamType, TenantId, Version)` index plus the `(TenantId, Sequence)`
-and `(StreamType, Sequence)` read indexes. PostgreSQL and SQLite also index
-`(TypeName, Sequence)`. [SQL Server](src/EventStoreCore.SqlServer/README.md#upgrading-event-names)
-uses `(Sequence) INCLUDE (TypeName)` to preserve names longer than 450 characters.
+and `(StreamType, Sequence)` read indexes. For event type filters,
+[PostgreSQL](src/EventStoreCore.Postgres/README.md#upgrading-event-names) uses a
+hash index on `TypeName`, SQLite indexes `(TypeName, Sequence)` and
+[SQL Server](src/EventStoreCore.SqlServer/README.md#upgrading-event-names)
+uses `(Sequence) INCLUDE (TypeName)`.
 
 ## Stream types
 
