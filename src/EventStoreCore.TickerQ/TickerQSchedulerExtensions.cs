@@ -31,7 +31,8 @@ public static class TickerQSchedulerExtensions
     }
 
     /// <summary>
-    /// Registers a TickerQ action that is invoked at most once per EventStore event id for this registration.
+    /// Registers a TickerQ action. Completed actions are skipped on replay for the same tenant and event ID.
+    /// A retry after interruption can repeat the action, so make scheduling idempotent.
     /// The action owns all TickerQ scheduling, cancellation, and replacement semantics.
     /// Prefer the named overload for production integrations so replay identity survives type renames.
     /// </summary>
@@ -46,7 +47,8 @@ public static class TickerQSchedulerExtensions
     }
 
     /// <summary>
-    /// Registers a named TickerQ action that is invoked at most once per EventStore event id for this registration.
+    /// Registers a named TickerQ action. Completed actions are skipped on replay for the same tenant and event ID.
+    /// A retry after interruption can repeat the action, so make scheduling idempotent.
     /// Use a stable name for long-lived integrations where dedupe identity must survive refactors.
     /// </summary>
     public static IEventSchedulerBuilder<TEvent> TickerQ<TEvent>(

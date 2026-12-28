@@ -1,4 +1,5 @@
 using EventStoreCore.Abstractions;
+using EventStoreCore.Scheduling;
 using Medallion.Threading;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -280,6 +281,7 @@ public sealed class SubscriptionDaemon<TDbContext>(
 
                 try
                 {
+                    var previousAttemptAt = subscription.LastAttemptAt;
                     subscription.LastAttemptAt = _timeProvider.GetUtcNow();
 
                     if (!registration.Options.MatchesPersisted(nextEvent))
@@ -327,6 +329,24 @@ public sealed class SubscriptionDaemon<TDbContext>(
                             scope.ServiceProvider,
                             @event,
                             stoppingToken);
+                    }
+                    else if (subscriptionImpl is SchedulerSubscription scheduler)
+                    {
+                        if (!await scheduler.TryHandleAsync(@event, stoppingToken))
+                        {
+                            // End this batch at the last completed event. Poll again outside
+                            // the transaction and lock without consuming a retry attempt.
+                            subscription.LastAttemptAt = previousAttemptAt;
+                            if (createdSubscription && processedCount == 0)
+                            {
+                                await dbContext.SaveChangesAsync(stoppingToken);
+                            }
+
+                            logger.LogDebug(
+                                "Waiting for a scheduler claim at sequence {Sequence} for subscription {Subscription}",
+                                nextEvent.Sequence, name);
+                            break;
+                        }
                     }
                     else
                     {

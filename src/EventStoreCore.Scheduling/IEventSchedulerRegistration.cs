@@ -1,5 +1,4 @@
 using EventStoreCore.Abstractions;
-using Microsoft.Extensions.DependencyInjection;
 
 namespace EventStoreCore.Scheduling;
 
@@ -11,7 +10,8 @@ internal interface IEventSchedulerRegistration
 
     Type EventType { get; }
 
-    Task ApplyAsync(
+    // False leaves this event pending until the next daemon poll.
+    Task<bool> TryApplyAsync(
         IEvent @event,
         IServiceProvider serviceProvider,
         ISchedulerEventApplicationStore applicationStore,

@@ -7,7 +7,7 @@ internal sealed class InMemorySchedulerEventApplicationStore(IOptions<SchedulerO
 {
     private readonly ConcurrentDictionary<(string ProviderName, string RegistrationName, Guid TenantId, Guid EventId), SchedulerEventApplicationClaim> _claims = new();
 
-    public Task<bool> TryClaimAsync(
+    public Task<SchedulerClaimResult> TryClaimAsync(
         string providerName,
         string registrationName,
         Guid tenantId,
@@ -22,26 +22,31 @@ internal sealed class InMemorySchedulerEventApplicationStore(IOptions<SchedulerO
 
         if (_claims.TryAdd(key, claim))
         {
-            return Task.FromResult(true);
+            return Task.FromResult(SchedulerClaimResult.Acquired);
         }
 
         while (_claims.TryGetValue(key, out var existing))
         {
-            if (existing.CompletedAtUtc is not null || now - existing.CreatedAtUtc <= options.Value.ClaimTimeout)
+            if (existing.CompletedAtUtc is not null)
             {
-                return Task.FromResult(false);
+                return Task.FromResult(SchedulerClaimResult.Completed);
+            }
+
+            if (now - existing.CreatedAtUtc < options.Value.ClaimTimeout)
+            {
+                return Task.FromResult(SchedulerClaimResult.Busy);
             }
 
             if (_claims.TryUpdate(key, claim, existing))
             {
-                return Task.FromResult(true);
+                return Task.FromResult(SchedulerClaimResult.Acquired);
             }
         }
 
-        return Task.FromResult(_claims.TryAdd(key, claim));
+        return Task.FromResult(_claims.TryAdd(key, claim) ? SchedulerClaimResult.Acquired : SchedulerClaimResult.Busy);
     }
 
-    public Task CompleteAsync(
+    public Task<bool> TryCompleteAsync(
         string providerName,
         string registrationName,
         Guid tenantId,
@@ -53,19 +58,19 @@ internal sealed class InMemorySchedulerEventApplicationStore(IOptions<SchedulerO
         var key = (providerName, registrationName, tenantId, eventId);
         while (_claims.TryGetValue(key, out var existing))
         {
-            if (existing.ClaimId != claimId)
+            if (existing.ClaimId != claimId || existing.CompletedAtUtc is not null)
             {
-                return Task.CompletedTask;
+                return Task.FromResult(false);
             }
 
             var completed = existing with { CompletedAtUtc = DateTime.UtcNow };
             if (_claims.TryUpdate(key, completed, existing))
             {
-                return Task.CompletedTask;
+                return Task.FromResult(true);
             }
         }
 
-        return Task.CompletedTask;
+        return Task.FromResult(false);
     }
 
     public Task AbandonAsync(

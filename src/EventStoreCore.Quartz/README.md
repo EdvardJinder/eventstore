@@ -54,6 +54,8 @@ services.AddEventStore(builder =>
   enables database-backed replay deduplication for scheduler actions.
 - The action receives Quartz `IScheduler`.
 - The `IServiceProvider` callback argument is scoped to the action invocation.
-- EventStoreCore invokes the action at most once for the same registration, tenant id, and EventStore `EventId`.
+- The subscription daemon skips completed actions for the same registration, tenant ID, and EventStore `EventId`.
+  It keeps the checkpoint before an unfinished action until the claim completes or expires.
+  A crash after scheduling but before recording completion can repeat the action, so use a stable job identity.
 - Quartz owns job persistence, trigger semantics, execution, cancellation, and replacement behavior.
 - Job bodies must remain idempotent and re-check current stream state before acting.

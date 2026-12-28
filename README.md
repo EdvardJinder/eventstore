@@ -364,11 +364,13 @@ Use scheduler-backed subscriptions for durable delayed work. Keep scheduling out
 EventStoreCore integrates with schedulers at the subscription boundary. It does not try to normalize Hangfire, Quartz, and TickerQ into a lowest-common-denominator trigger model.
 
 - Scheduling actions run through regular subscriptions, so event delivery is at-least-once.
-- Each configured provider action is invoked at most once for the same provider, registration name, tenant id, and EventStore `EventId`.
+- Completed provider actions are skipped on replay for the same provider, registration name, tenant ID, and EventStore `EventId`.
 - The action receives the provider-native scheduler object plus a scoped service provider, and owns scheduling, cancellation, replacement, trigger configuration, and job payload conventions.
-- When `ExistingDbContext<TDbContext>()` is configured, EventStoreCore persists `SchedulerEventApplications` rows to make the once-per-event gate database-backed.
-- If a process dies after claiming an event but before completing the scheduler action, stale incomplete claims can be recovered after the internal recovery timeout.
-- This is not end-to-end exactly-once execution. Scheduler jobs and downstream handlers must remain idempotent and re-check current stream state.
+- With `ExistingDbContext<TDbContext>()`, EventStoreCore persists claims in `SchedulerEventApplications`. Without persistent storage, claims last only for the lifetime of the service provider.
+- After a restart, a pending claim stops the batch before that event. The daemon commits earlier progress and releases the transaction and lock. Later polls skip actions already completed for that event and can take over unfinished claims after five minutes. Waiting does not count toward the retry limit.
+- A crash after submitting a job but before recording completion can repeat the action. Make scheduling and job execution idempotent and re-check current stream state before acting.
+
+The checkpoint fix requires no schema migration. If an earlier version already advanced past an unfinished action, inspect the scheduler for existing jobs before replaying the subscription from a checkpoint before the affected event. The daemon does not rewind existing checkpoints automatically.
 
 ### Guidance
 
