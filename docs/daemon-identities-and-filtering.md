@@ -64,13 +64,23 @@ builder.AddSubscription<OrderCreatedHandler, OrderCreated>(options =>
 ```
 
 Filters support logical event type, CLR type, stream type, stream ID, and tenant. Multiple values within one
-category are ORed, while categories are ANDed. Filtered-out events always advance the checkpoint; replay uses
-the same filtering rules in both global and tenant-scoped daemons.
+category are ORed, while categories are ANDed. The daemon saves progress through filtered events even when
+they end a batch or fill the entire batch. Replay uses the same filtering rules in both global and
+tenant-scoped daemons.
 
 Unmaterializable events fail and enter the normal retry flow by default. `Skip` advances the checkpoint,
 `Quarantine` immediately dead-letters the checkpoint, and `HandleUnknown` invokes an application callback with
 raw persisted metadata before advancing. Changing a logical event type registration does not break a logical
 type filter as long as the persisted `TypeName` remains stable.
+
+If a scoped handler's database changes fail to save, the checkpoint stays at the last successful or
+intentionally skipped event. Automatic retries and `RetryFailedEventAsync` start with the failed event,
+even when `CheckpointFrequency` is greater than one. External effects can repeat on retry, so make them
+idempotent.
+
+When upgrading, check for existing faults where `FailedEventSequence` is at or below `Sequence`.
+An earlier version could advance past a failed save. Check the handler's effects before replaying from
+the affected event. The daemon does not automatically rewind existing checkpoints.
 
 Entity-outbox registrations support logical event type, CLR event type, tenant,
 source entity type, and entity change-kind filters with the same OR-within and
