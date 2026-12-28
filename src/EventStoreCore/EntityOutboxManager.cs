@@ -384,6 +384,11 @@ public sealed class EntityOutboxManager<TDbContext> : IOutboxSubscriptionManager
             return await FindStatus(subscriptionName, checkpointScope, false).FirstOrDefaultAsync(ct);
         }
 
+        if (!_dbContext.ChangeTracker.AutoDetectChangesEnabled)
+        {
+            tracked.DetectChanges();
+        }
+
         if (tracked.State != EntityState.Unchanged)
         {
             throw new InvalidOperationException(

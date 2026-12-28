@@ -67,8 +67,9 @@ pause or replay subscriptions for a specific daemon.
 A scoped manager can be reused after another worker has advanced or faulted
 the subscription. Under the subscription lock, the manager refreshes the
 checkpoint before changing it, including when the context defaults to
-`NoTracking`. Unrelated application edits remain pending. Save or discard
-local edits to that same checkpoint before using the manager.
+`NoTracking`. Unrelated application edits remain pending even when
+`AutoDetectChangesEnabled` is false. Save or discard local edits to that same
+checkpoint before using the manager.
 
 `IOutboxReader.CleanupAsync` waits for all registered subscriptions to have
 checkpoints and limits deletion to the slowest persisted position. The
