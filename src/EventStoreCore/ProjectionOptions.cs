@@ -1,4 +1,5 @@
 using EventStoreCore.Abstractions;
+using Microsoft.EntityFrameworkCore;
 
 namespace EventStoreCore;
 
@@ -128,7 +129,7 @@ public sealed class ProjectionOptions : IProjectionOptions
         (_tenantIds.Count == 0 || _tenantIds.Contains(@event.TenantId)) &&
         IsHandled(@event.EventType);
 
-    internal IQueryable<DbEvent> ApplyPersistedFilters(IQueryable<DbEvent> query)
+    internal IQueryable<DbEvent> ApplyPersistedFilters(IQueryable<DbEvent> query, DbContext dbContext)
     {
         if (_logicalEventTypes.Count > 0)
         {

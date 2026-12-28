@@ -387,7 +387,7 @@ public sealed class ProjectionManager<TDbContext> : IProjectionManager
         // The entire failed batch was rolled back. Replay its matching prefix and commit the
         // resulting snapshots together with the skip, or leave the original fault intact.
         var preceding = await registration.Options
-            .ApplyPersistedFilters(ApplyCheckpointScope(db.Events.AsNoTracking(), checkpointScope))
+            .ApplyPersistedFilters(ApplyCheckpointScope(db.Events.AsNoTracking(), checkpointScope), db)
             .Where(e => e.Sequence > status.Position && e.Sequence < failedSequence)
             .OrderBy(e => e.Sequence)
             .ToListAsync(ct);
