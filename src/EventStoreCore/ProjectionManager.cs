@@ -1,6 +1,7 @@
 using EventStoreCore.Abstractions;
 using Medallion.Threading;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -184,8 +185,13 @@ public sealed class ProjectionManager<TDbContext> : IProjectionManager
                 tenantLockHandles.Add(await _lockProvider.AcquireLockAsync(tenantLockName, cancellationToken: ct));
             }
 
-            var statuses = await _dbContext.Set<DbProjectionStatus>()
+            // Isolate user callbacks and any rolled-back tracked changes from the caller.
+            await using var scope = _services.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<TDbContext>();
+            await using var transaction = await db.Database.BeginTransactionAsync(ct);
+            var statuses = await db.Set<DbProjectionStatus>()
                 .WithName(projectionName)
+                .AsTracking()
                 .Where(s => s.CheckpointScope == _options.CheckpointScope)
                 .ToListAsync(ct);
 
@@ -198,7 +204,7 @@ public sealed class ProjectionManager<TDbContext> : IProjectionManager
                     CheckpointScope = CheckpointScope.Global,
                     TenantId = Guid.Empty
                 };
-                _dbContext.Set<DbProjectionStatus>().Add(globalStatus);
+                db.Set<DbProjectionStatus>().Add(globalStatus);
                 statuses.Add(globalStatus);
             }
             else if (_options.CheckpointScope == CheckpointScope.Tenant)
@@ -216,7 +222,7 @@ public sealed class ProjectionManager<TDbContext> : IProjectionManager
                         CheckpointScope = CheckpointScope.Tenant,
                         TenantId = tenantId
                     };
-                    _dbContext.Set<DbProjectionStatus>().Add(tenantStatus);
+                    db.Set<DbProjectionStatus>().Add(tenantStatus);
                     statuses.Add(tenantStatus);
                 }
             }
@@ -224,13 +230,14 @@ public sealed class ProjectionManager<TDbContext> : IProjectionManager
             var rebuildStartedAt = DateTimeOffset.UtcNow;
             foreach (var status in statuses)
             {
-                await ResetStatusForRebuildAsync(status, registration.Version, rebuildStartedAt, ct);
+                await ResetStatusForRebuildAsync(db, status, registration.Version, rebuildStartedAt, ct);
             }
 
-            await _dbContext.SaveChangesAsync(ct);
+            await db.SaveChangesAsync(ct);
 
-            await registration.ClearAction(_dbContext, _services, ct);
-            await _dbContext.SaveChangesAsync(ct);
+            await registration.ClearAction(db, scope.ServiceProvider, ct);
+            await db.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
 
             _logger.LogInformation(
                 "Rebuild initiated for projection {Projection}, clearing data and resetting {CheckpointCount} checkpoint scopes",
@@ -358,18 +365,40 @@ public sealed class ProjectionManager<TDbContext> : IProjectionManager
         CheckpointScopeKey checkpointScope,
         CancellationToken ct)
     {
-        var status = await GetExistingStatusAsync(projectionName, checkpointScope, ct);
+        var registration = _projections.FirstOrDefault(p => p.Name == projectionName && p.Mode == ProjectionMode.Eventual)
+            ?? throw new InvalidOperationException($"Eventual projection '{projectionName}' is not registered.");
+        var lockName = $"projection:{projectionName}{checkpointScope.LockSuffix}";
+        await using var lockHandle = await _lockProvider.AcquireLockAsync(lockName, cancellationToken: ct);
+        await using var scope = _services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<TDbContext>();
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
 
-        if (status.State != ProjectionState.Faulted || !status.FailedEventSequence.HasValue)
+        var status = await db.Set<DbProjectionStatus>()
+            .WithName(projectionName)
+            .AsTracking()
+            .FirstOrDefaultAsync(s => s.CheckpointScope == checkpointScope.Scope && s.TenantId == checkpointScope.TenantId, ct)
+            ?? throw new InvalidOperationException($"Projection '{projectionName}' not found.");
+        if (status.State != ProjectionState.Faulted || status.FailedEventSequence is not long failedSequence ||
+            failedSequence <= status.Position)
         {
             throw new InvalidOperationException("Projection is not faulted or has no failed event to skip.");
         }
 
-        status.Position = status.FailedEventSequence.Value;
+        // The entire failed batch was rolled back. Replay its matching prefix and commit the
+        // resulting snapshots together with the skip, or leave the original fault intact.
+        var preceding = await registration.Options
+            .ApplyPersistedFilters(ApplyCheckpointScope(db.Events.AsNoTracking(), checkpointScope))
+            .Where(e => e.Sequence > status.Position && e.Sequence < failedSequence)
+            .OrderBy(e => e.Sequence)
+            .ToListAsync(ct);
+        await registration.ApplyEventsAsync(db, scope.ServiceProvider, status, preceding, _logger, ct);
+
+        status.Position = failedSequence;
         status.State = ProjectionState.Active;
         status.LastError = null;
         status.FailedEventSequence = null;
-        await _dbContext.SaveChangesAsync(ct);
+        await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
 
         _logger.LogInformation(
             "Skipped failed event at sequence {Sequence} for projection {Projection} in checkpoint scope {Scope}",
@@ -459,7 +488,8 @@ public sealed class ProjectionManager<TDbContext> : IProjectionManager
         return status;
     }
 
-    private async Task ResetStatusForRebuildAsync(
+    private static async Task ResetStatusForRebuildAsync(
+        TDbContext db,
         DbProjectionStatus status,
         int version,
         DateTimeOffset rebuildStartedAt,
@@ -474,7 +504,7 @@ public sealed class ProjectionManager<TDbContext> : IProjectionManager
         status.RebuildCompletedAt = null;
         status.LastError = null;
         status.FailedEventSequence = null;
-        status.TotalEvents = await ApplyCheckpointScope(_dbContext.Events, checkpointScope)
+        status.TotalEvents = await ApplyCheckpointScope(db.Events, checkpointScope)
             .LongCountAsync(ct);
     }
 

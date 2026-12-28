@@ -1,5 +1,7 @@
 using EventStoreCore.Abstractions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace EventStoreCore;
 
@@ -58,4 +60,41 @@ internal sealed class ProjectionRegistration
     /// Action to add a new snapshot to the context.
     /// </summary>
     public required Action<DbContext, object> AddSnapshotAction { get; init; }
+
+    // Normal processing and skip recovery must use the same conversion, filtering and snapshot rules.
+    internal async Task ApplyEventsAsync(
+        DbContext dbContext,
+        IServiceProvider services,
+        DbProjectionStatus status,
+        IReadOnlyList<DbEvent> events,
+        ILogger logger,
+        CancellationToken ct)
+    {
+        var registry = services.GetService<EventTypeRegistry>();
+        var serializer = services.GetService<IEventStoreSerializer>() ?? new SystemTextJsonEventStoreSerializer();
+        foreach (var dbEvent in events)
+        {
+            var @event = dbEvent.ToEvent(registry, serializer, Options.ShouldIgnoreUnknown);
+            if (@event is null)
+            {
+                logger.LogDebug(
+                    "Skipping unresolvable event type {TypeName} at sequence {Sequence} for projection {Projection}",
+                    dbEvent.TypeName, dbEvent.Sequence, Name);
+            }
+            else if (Options.IsHandled(@event.EventType))
+            {
+                var keySelector = Options.GetKeySelector(@event.EventType);
+                var key = keySelector((IEvent<object>)@event);
+                var snapshot = await GetOrCreateSnapshotAction(dbContext, key, ct);
+                var isNew = dbContext.Entry(snapshot).State == EntityState.Detached;
+                await EvolveAction(dbContext, services, snapshot, @event, ct);
+                if (isNew)
+                {
+                    AddSnapshotAction(dbContext, snapshot);
+                }
+            }
+
+            status.Position = dbEvent.Sequence;
+        }
+    }
 }
