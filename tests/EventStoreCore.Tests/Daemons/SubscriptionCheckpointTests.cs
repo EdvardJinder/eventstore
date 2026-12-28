@@ -18,6 +18,47 @@ public sealed class SubscriptionCheckpointTests : IAsyncLifetime
     public async ValueTask InitializeAsync() => await _connection.OpenAsync(_ct);
     public ValueTask DisposeAsync() => _connection.DisposeAsync();
 
+    [Fact]
+    public async Task Reused_manager_sees_a_resume_by_another_scope()
+    {
+        await using var services = BuildServices();
+        await using var scope = services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<Store>();
+        await SeedAsync(db, [new Accepted()]);
+        await RunBatchAsync(services);
+
+        var manager = scope.ServiceProvider.GetRequiredService<ISubscriptionManager>();
+        await manager.PauseAsync("deliver", _ct);
+        await using (var other = services.CreateAsyncScope())
+        {
+            await other.ServiceProvider.GetRequiredService<ISubscriptionManager>().ResumeAsync("deliver", _ct);
+        }
+
+        await manager.PauseAsync("deliver", _ct);
+        Assert.Equal(SubscriptionState.Paused, await db.Set<DbSubscription>().Select(x => x.State).SingleAsync(_ct));
+    }
+
+    [Theory]
+    [InlineData(QueryTrackingBehavior.NoTracking)]
+    [InlineData(QueryTrackingBehavior.NoTrackingWithIdentityResolution)]
+    public async Task Tracking_default_does_not_change_checkpoint_or_pause(QueryTrackingBehavior tracking)
+    {
+        await using var services = BuildServices(batchSize: 1, tracking: tracking);
+        await using var scope = services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<Store>();
+        await SeedAsync(db, [new Accepted(), new Accepted()]);
+        Assert.Equal(1, await RunBatchAsync(services));
+        Assert.Equal(1, await RunBatchAsync(services));
+        Assert.Equal(0, await RunBatchAsync(services));
+        Assert.Equal([1L, 2L], services.GetRequiredService<Sink>().Attempts);
+
+        await scope.ServiceProvider.GetRequiredService<ISubscriptionManager>().PauseAsync("deliver", _ct);
+        var checkpoint = await db.Set<DbSubscription>().AsNoTracking().SingleAsync(_ct);
+        Assert.Equal(2, checkpoint.Sequence);
+        Assert.Equal(SubscriptionState.Paused, checkpoint.State);
+        Assert.Equal(tracking, db.ChangeTracker.QueryTrackingBehavior);
+    }
+
     [Theory]
     [InlineData(1, 1, true)]
     [InlineData(2, 10, false)]
@@ -191,12 +232,13 @@ public sealed class SubscriptionCheckpointTests : IAsyncLifetime
     }
 
     private ServiceProvider BuildServices(
-        Action<SubscriptionRegistrationOptions>? configure = null, int batchSize = 500, int frequency = 1)
+        Action<SubscriptionRegistrationOptions>? configure = null, int batchSize = 500, int frequency = 1,
+        QueryTrackingBehavior tracking = QueryTrackingBehavior.TrackAll)
     {
         return new ServiceCollection()
             .AddLogging()
             .AddSingleton<TimeProvider>(_clock)
-            .AddDbContext<Store>(o => o.UseSqlite(_connection))
+            .AddDbContext<Store>(o => o.UseSqlite(_connection).UseQueryTrackingBehavior(tracking))
             .AddEventStore(builder =>
             {
                 builder.ExistingDbContext<Store>();

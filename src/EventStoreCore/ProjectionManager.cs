@@ -64,7 +64,7 @@ public sealed class ProjectionManager<TDbContext> : IProjectionManager
         CheckpointScopeKey checkpointScope,
         CancellationToken ct)
     {
-        var status = await FindStatusAsync(projectionName, checkpointScope, asNoTracking: true)
+        var status = await FindStatus(projectionName, checkpointScope)
             .FirstOrDefaultAsync(ct);
 
         if (status == null)
@@ -424,7 +424,7 @@ public sealed class ProjectionManager<TDbContext> : IProjectionManager
         CheckpointScopeKey checkpointScope,
         CancellationToken ct)
     {
-        var status = await FindStatusAsync(projectionName, checkpointScope, asNoTracking: true)
+        var status = await FindStatus(projectionName, checkpointScope)
             .FirstOrDefaultAsync(ct);
 
         if (status?.State != ProjectionState.Faulted || !status.FailedEventSequence.HasValue)
@@ -467,8 +467,8 @@ public sealed class ProjectionManager<TDbContext> : IProjectionManager
         CheckpointScopeKey checkpointScope,
         CancellationToken ct)
     {
-        var status = await FindStatusAsync(projectionName, checkpointScope, asNoTracking: false)
-            .FirstOrDefaultAsync(ct);
+        var status = await _dbContext.Set<DbProjectionStatus>()
+            .LoadForUpdateAsync(projectionName, checkpointScope, ct);
 
         if (status == null)
         {
@@ -513,21 +513,20 @@ public sealed class ProjectionManager<TDbContext> : IProjectionManager
         CheckpointScopeKey checkpointScope,
         CancellationToken ct)
     {
-        return await FindStatusAsync(projectionName, checkpointScope, asNoTracking: false)
-            .FirstOrDefaultAsync(ct)
+        return await _dbContext.Set<DbProjectionStatus>()
+            .LoadForUpdateAsync(projectionName, checkpointScope, ct)
             ?? throw new InvalidOperationException($"Projection '{projectionName}' not found.");
     }
 
-    private IQueryable<DbProjectionStatus> FindStatusAsync(
+    private IQueryable<DbProjectionStatus> FindStatus(
         string projectionName,
-        CheckpointScopeKey checkpointScope,
-        bool asNoTracking)
+        CheckpointScopeKey checkpointScope)
     {
         var query = _dbContext.Set<DbProjectionStatus>()
             .WithName(projectionName)
             .Where(s => s.CheckpointScope == checkpointScope.Scope && s.TenantId == checkpointScope.TenantId);
 
-        return asNoTracking ? query.AsNoTracking() : query;
+        return query.AsNoTracking();
     }
 
     private static ProjectionStatusDto CreateDefaultStatus(

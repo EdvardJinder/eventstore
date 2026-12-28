@@ -66,9 +66,7 @@ public sealed class EventualProjectionSubscription<TDbContext, TProjection, TSna
         var keySelector = _options.GetKeySelector(@event.EventType);
         var key = keySelector((IEvent<object>)@event);
 
-        var snapshot = await dbContext
-            .Set<TSnapshot>()
-            .FindAsync([key], ct);
+        var snapshot = await ProjectionSnapshots.FindAsync<TSnapshot>(dbContext, key, ct);
 
         var projectionContext = new ProjectionContext(dbContext, services);
 

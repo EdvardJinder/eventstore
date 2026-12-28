@@ -65,7 +65,7 @@ public sealed class SubscriptionManager<TDbContext> : ISubscriptionManager
         CheckpointScopeKey checkpointScope,
         CancellationToken ct)
     {
-        var record = await FindStatusAsync(subscriptionName, checkpointScope, asNoTracking: true)
+        var record = await FindStatus(subscriptionName, checkpointScope)
             .FirstOrDefaultAsync(ct);
 
         if (record == null)
@@ -293,7 +293,7 @@ public sealed class SubscriptionManager<TDbContext> : ISubscriptionManager
         CheckpointScopeKey checkpointScope,
         CancellationToken ct)
     {
-        var status = await FindStatusAsync(subscriptionName, checkpointScope, asNoTracking: true)
+        var status = await FindStatus(subscriptionName, checkpointScope)
             .FirstOrDefaultAsync(ct);
 
         if (status?.State is not (SubscriptionState.Faulted or SubscriptionState.DeadLettered) || !status.FailedEventSequence.HasValue)
@@ -370,8 +370,8 @@ public sealed class SubscriptionManager<TDbContext> : ISubscriptionManager
         var lockName = $"{subscriptionName}{checkpointScope.LockSuffix}";
         await using var lockHandle = await _lockProvider.AcquireLockAsync(lockName, cancellationToken: ct);
 
-        var record = await FindStatusAsync(subscriptionName, checkpointScope, asNoTracking: false)
-            .FirstOrDefaultAsync(ct);
+        var record = await _dbContext.Set<DbSubscription>()
+            .LoadForUpdateAsync(subscriptionName, checkpointScope, ct);
 
         if (record == null)
         {
@@ -436,21 +436,20 @@ public sealed class SubscriptionManager<TDbContext> : ISubscriptionManager
         CheckpointScopeKey checkpointScope,
         CancellationToken ct)
     {
-        return await FindStatusAsync(subscriptionName, checkpointScope, asNoTracking: false)
-            .FirstOrDefaultAsync(ct)
+        return await _dbContext.Set<DbSubscription>()
+            .LoadForUpdateAsync(subscriptionName, checkpointScope, ct)
             ?? throw new InvalidOperationException($"Subscription '{subscriptionName}' not found.");
     }
 
-    private IQueryable<DbSubscription> FindStatusAsync(
+    private IQueryable<DbSubscription> FindStatus(
         string subscriptionName,
-        CheckpointScopeKey checkpointScope,
-        bool asNoTracking)
+        CheckpointScopeKey checkpointScope)
     {
         var query = _dbContext.Set<DbSubscription>()
             .WithName(subscriptionName)
             .Where(s => s.CheckpointScope == checkpointScope.Scope && s.TenantId == checkpointScope.TenantId);
 
-        return asNoTracking ? query.AsNoTracking() : query;
+        return query.AsNoTracking();
     }
 
     private async Task<SubscriptionStatusDto> ToStatusDtoAsync(DbSubscription record, CancellationToken ct)
