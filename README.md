@@ -940,6 +940,11 @@ ID in a mixed identified/unidentified batch throws
 result with `WasAlreadyCommitted = true`, even if the first writer commits
 while the retry is reading the stream or later appends have advanced its version.
 
+If serialization, snapshot creation or saving fails before commit, `AppendAsync`
+discards the failed write and restores the caller's unrelated pending changes.
+An exception from a post-save callback can occur after the append committed.
+Use stable event IDs to check or retry an append when the outcome is uncertain.
+
 The stream update, events, inline projections, and snapshots commit in the same
 EF Core transaction. PostgreSQL, SQL Server, and SQLite use the existing unique
 `Events.EventId` constraint, so this feature adds no table or migration.
