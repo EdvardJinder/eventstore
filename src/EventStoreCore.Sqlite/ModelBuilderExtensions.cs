@@ -26,6 +26,7 @@ public static class ModelBuilderExtensions
     public static void UseEventStore(this ModelBuilder modelBuilder)
     {
         global::EventStoreCore.ModelBuilderExtensions.ConfigureEventStoreModel(modelBuilder);
+        modelBuilder.Model.SetAnnotation(global::EventStoreCore.ModelBuilderExtensions.SingleWriterAnnotation, true);
 
         modelBuilder.Entity<DbEvent>(entity =>
         {

@@ -370,7 +370,8 @@ EventStoreCore integrates with schedulers at the subscription boundary. It does 
 - Completed provider actions are skipped on replay for the same provider, registration name, tenant ID, and EventStore `EventId`.
 - The action receives the provider-native scheduler object plus a scoped service provider, and owns scheduling, cancellation, replacement, trigger configuration, and job payload conventions.
 - With `ExistingDbContext<TDbContext>()`, EventStoreCore persists claims in `SchedulerEventApplications`. Without persistent storage, claims last only for the lifetime of the service provider.
-- After a restart, a pending claim stops the batch before that event. The daemon commits earlier progress and releases the transaction and lock. Later polls skip actions already completed for that event and can take over unfinished claims after five minutes. Waiting does not count toward the retry limit.
+- After a restart, a pending claim stops the batch before that event. The daemon saves earlier progress and releases the subscription lock. Later polls skip actions already completed for that event and can take over unfinished claims after five minutes. Waiting does not count toward the retry limit.
+- On [SQLite](src/EventStoreCore.Sqlite/README.md#scheduled-work), scheduler subscriptions save checkpoints independently so a claim can commit on a separate connection before the action runs.
 - A crash after submitting a job but before recording completion can repeat the action. Make scheduling and job execution idempotent and re-check current stream state before acting.
 
 The checkpoint fix itself requires no schema migration. SQL Server applications
