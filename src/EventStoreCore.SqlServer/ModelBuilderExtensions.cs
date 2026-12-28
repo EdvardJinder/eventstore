@@ -46,10 +46,15 @@ public static class ModelBuilderExtensions
     /// <summary>
     /// Configures only the standalone EF entity-outbox schema using SQL Server column types and commit-order lock metadata.
     /// </summary>
+    /// <remarks>
+    /// Outbox event names use <c>nvarchar(max)</c>. The sequence index includes
+    /// the full name as a non-key column.
+    /// </remarks>
     /// <param name="modelBuilder">The model builder.</param>
     public static void UseEntityOutbox(this ModelBuilder modelBuilder)
     {
-        global::EventStoreCore.ModelBuilderExtensions.ConfigureEntityOutboxModel(modelBuilder);
+        global::EventStoreCore.ModelBuilderExtensions.ConfigureEntityOutboxModel(modelBuilder,
+            entity => entity.HasIndex(message => message.Sequence).IncludeProperties(message => message.TypeName));
         ConfigureCommitOrderedSequences(modelBuilder, includesEvents: false, includesOutbox: true);
         ConfigureOutboxProviderTypes(modelBuilder);
     }
@@ -90,6 +95,8 @@ public static class ModelBuilderExtensions
     {
         modelBuilder.Entity<DbOutboxMessage>(entity =>
         {
+            entity.Property(message => message.TypeName)
+                .HasColumnType("nvarchar(max)");
             entity.Property(message => message.Data)
                 .HasColumnType("nvarchar(max)");
             entity.Property(message => message.SourceEntityKey)

@@ -43,10 +43,15 @@ public static class ModelBuilderExtensions
     /// <summary>
     /// Configures only the standalone EF entity-outbox schema using Postgres column types and commit-order lock metadata.
     /// </summary>
+    /// <remarks>
+    /// Outbox event names remain <c>text</c>. A hash index supports equality filters
+    /// without storing the full name in a B-tree entry.
+    /// </remarks>
     /// <param name="modelBuilder">The model builder.</param>
     public static void UseEntityOutbox(this ModelBuilder modelBuilder)
     {
-        global::EventStoreCore.ModelBuilderExtensions.ConfigureEntityOutboxModel(modelBuilder);
+        global::EventStoreCore.ModelBuilderExtensions.ConfigureEntityOutboxModel(modelBuilder,
+            entity => entity.HasIndex(message => message.TypeName).HasMethod("hash"));
         ConfigureCommitOrderedSequences(modelBuilder, includesEvents: false, includesOutbox: true);
         ConfigureOutboxProviderTypes(modelBuilder);
     }

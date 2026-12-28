@@ -1,5 +1,7 @@
 using EventStoreCore;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Metadata;
 using PostgresExtensions = EventStoreCore.Postgres.ModelBuilderExtensions;
 using SqliteExtensions = EventStoreCore.Sqlite.ModelBuilderExtensions;
 using SqlServerExtensions = EventStoreCore.SqlServer.ModelBuilderExtensions;
@@ -137,10 +139,15 @@ public class ProviderModelConfigurationTests
             .Options;
 
         using var context = new PostgresOutboxContext(options);
-        var outbox = context.Model.FindEntityType(typeof(DbOutboxMessage));
+        var outbox = context.GetService<IDesignTimeModel>().Model.FindEntityType(typeof(DbOutboxMessage))!;
 
-        Assert.Equal("jsonb", outbox?.FindProperty(nameof(DbOutboxMessage.Data))?.GetColumnType());
-        Assert.Equal("jsonb", outbox?.FindProperty(nameof(DbOutboxMessage.SourceEntityKey))?.GetColumnType());
+        Assert.Equal("jsonb", outbox.FindProperty(nameof(DbOutboxMessage.Data))?.GetColumnType());
+        Assert.Equal("jsonb", outbox.FindProperty(nameof(DbOutboxMessage.SourceEntityKey))?.GetColumnType());
+        Assert.Equal("text", outbox.FindProperty(nameof(DbOutboxMessage.TypeName))?.GetColumnType());
+        var nameIndex = Assert.Single(outbox.GetIndexes(), index =>
+            index.Properties.Any(p => p.Name == nameof(DbOutboxMessage.TypeName)));
+        Assert.Single(nameIndex.Properties);
+        Assert.Equal("hash", nameIndex.GetMethod());
         Assert.Null(context.Model.FindEntityType(typeof(DbEvent)));
         Assert.Contains(
             "pg_advisory_xact_lock",
@@ -157,10 +164,16 @@ public class ProviderModelConfigurationTests
             .Options;
 
         using var context = new SqlServerOutboxContext(options);
-        var outbox = context.Model.FindEntityType(typeof(DbOutboxMessage));
+        var outbox = context.GetService<IDesignTimeModel>().Model.FindEntityType(typeof(DbOutboxMessage))!;
 
-        Assert.Equal("nvarchar(max)", outbox?.FindProperty(nameof(DbOutboxMessage.Data))?.GetColumnType());
-        Assert.Equal("nvarchar(max)", outbox?.FindProperty(nameof(DbOutboxMessage.SourceEntityKey))?.GetColumnType());
+        Assert.Equal("nvarchar(max)", outbox.FindProperty(nameof(DbOutboxMessage.Data))?.GetColumnType());
+        Assert.Equal("nvarchar(max)", outbox.FindProperty(nameof(DbOutboxMessage.SourceEntityKey))?.GetColumnType());
+        Assert.Equal("nvarchar(max)", outbox.FindProperty(nameof(DbOutboxMessage.TypeName))?.GetColumnType());
+        Assert.DoesNotContain(outbox.GetIndexes(), index =>
+            index.Properties.Any(p => p.Name == nameof(DbOutboxMessage.TypeName)));
+        var sequenceIndex = Assert.Single(outbox.GetIndexes(), index =>
+            index.Properties.Select(p => p.Name).SequenceEqual([nameof(DbOutboxMessage.Sequence)]));
+        Assert.Equal([nameof(DbOutboxMessage.TypeName)], SqlServerIndexExtensions.GetIncludeProperties(sequenceIndex));
         Assert.Null(context.Model.FindEntityType(typeof(DbEvent)));
         Assert.Contains(
             "sp_getapplock",
@@ -181,6 +194,8 @@ public class ProviderModelConfigurationTests
 
         Assert.Equal("TEXT", outbox?.FindProperty(nameof(DbOutboxMessage.Data))?.GetColumnType());
         Assert.Equal("TEXT", outbox?.FindProperty(nameof(DbOutboxMessage.SourceEntityKey))?.GetColumnType());
+        Assert.Contains(outbox!.GetIndexes(), index => index.Properties.Select(p => p.Name)
+            .SequenceEqual([nameof(DbOutboxMessage.TypeName), nameof(DbOutboxMessage.Sequence)]));
         Assert.Null(context.Model.FindEntityType(typeof(DbEvent)));
         Assert.Null(context.Model.FindAnnotation(SequenceCommitOrder.AcquireLockSqlAnnotation));
     }
