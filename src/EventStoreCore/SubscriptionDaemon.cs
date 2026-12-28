@@ -61,6 +61,10 @@ public sealed class SubscriptionDaemon<TDbContext>(
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var registrations = _registrations ?? GetRegistrations();
+        if (registrations.Count == 0)
+        {
+            return;
+        }
 
         while (!stoppingToken.IsCancellationRequested)
         {
