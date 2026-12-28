@@ -11,9 +11,11 @@ namespace EventStoreCore;
 public sealed class DbOutboxSubscription
 {
     /// <summary>
-    /// The subscription's assembly-qualified type name.
+    /// The logical name or, by default, the subscription's assembly-qualified type name.
     /// </summary>
     public string SubscriptionAssemblyQualifiedName { get; set; } = null!;
+
+    internal int NameLength { get; private set; }
 
     /// <summary>
     /// Whether progress is global or isolated per tenant.

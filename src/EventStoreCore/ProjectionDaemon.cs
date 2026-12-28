@@ -69,6 +69,17 @@ public sealed class ProjectionDaemon<TDbContext> : BackgroundService
     }
 
     /// <inheritdoc />
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// A registered checkpoint name exceeds the provider's limit.
+    /// </exception>
+    public override async Task StartAsync(CancellationToken cancellationToken)
+    {
+        await CheckpointNames.ValidateAsync<TDbContext, DbProjectionStatus>(
+            _serviceProvider, _projections.Select(p => p.Name));
+        await base.StartAsync(cancellationToken);
+    }
+
+    /// <inheritdoc />
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         _logger.LogInformation("Projection daemon starting with {Count} registered projections", _projections.Count);
@@ -237,11 +248,8 @@ public sealed class ProjectionDaemon<TDbContext> : BackgroundService
         CancellationToken ct)
     {
         var status = await dbContext.Set<DbProjectionStatus>()
-            .FirstOrDefaultAsync(s =>
-                s.ProjectionName == projection.Name &&
-                s.CheckpointScope == checkpointScope.Scope &&
-                s.TenantId == checkpointScope.TenantId,
-                ct);
+            .WithName(projection.Name)
+            .FirstOrDefaultAsync(s => s.CheckpointScope == checkpointScope.Scope && s.TenantId == checkpointScope.TenantId, ct);
 
 
         if (status == null)
@@ -502,11 +510,8 @@ public sealed class ProjectionDaemon<TDbContext> : BackgroundService
             using var errorScope = _serviceProvider.CreateScope();
             var errorContext = errorScope.ServiceProvider.GetRequiredService<TDbContext>();
             var errorStatus = await errorContext.Set<DbProjectionStatus>()
-                .FirstAsync(s =>
-                    s.ProjectionName == projection.Name &&
-                    s.CheckpointScope == status.CheckpointScope &&
-                    s.TenantId == status.TenantId,
-                    ct);
+                .WithName(projection.Name)
+                .FirstAsync(s => s.CheckpointScope == status.CheckpointScope && s.TenantId == status.TenantId, ct);
 
             errorStatus.State = ProjectionState.Faulted;
             errorStatus.LastError = ex.ToString();
@@ -542,10 +547,9 @@ public sealed class ProjectionDaemon<TDbContext> : BackgroundService
             .ToListAsync(ct);
 
         var checkpointTenantIds = await dbContext.Set<DbProjectionStatus>()
+            .WithName(projectionName)
             .AsNoTracking()
-            .Where(s =>
-                s.ProjectionName == projectionName &&
-                s.CheckpointScope == CheckpointScope.Tenant)
+            .Where(s => s.CheckpointScope == CheckpointScope.Tenant)
             .Select(s => s.TenantId)
             .Distinct()
             .ToListAsync(ct);

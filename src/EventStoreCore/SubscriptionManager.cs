@@ -447,10 +447,8 @@ public sealed class SubscriptionManager<TDbContext> : ISubscriptionManager
         bool asNoTracking)
     {
         var query = _dbContext.Set<DbSubscription>()
-            .Where(s =>
-                s.SubscriptionAssemblyQualifiedName == subscriptionName &&
-                s.CheckpointScope == checkpointScope.Scope &&
-                s.TenantId == checkpointScope.TenantId);
+            .WithName(subscriptionName)
+            .Where(s => s.CheckpointScope == checkpointScope.Scope && s.TenantId == checkpointScope.TenantId);
 
         return asNoTracking ? query.AsNoTracking() : query;
     }

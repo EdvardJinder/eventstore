@@ -50,6 +50,16 @@ Their checkpoints live in `OutboxSubscriptions`. Stop every outbox daemon and
 update `SubscriptionAssemblyQualifiedName` before adopting a stable name for an
 existing unnamed registration if replay is not desired.
 
+Names compare ordinally. Ordinary subscriptions and projections preserve trailing spaces. Outbox
+registration trims explicit names before duplicate detection. Use the resulting name for status and
+replay operations. For example, outbox registrations named `pay` and `PAY` are distinct, but `pay `
+would duplicate `pay`.
+
+On SQL Server, each effective checkpoint name must fit in 500 UTF-16 code units, including any
+assembly-qualified default name. Configure shorter stable names before starting the daemons.
+See [upgrading checkpoint names](../src/EventStoreCore.SqlServer/README.md#upgrading-checkpoint-names)
+for the required migration and guidance on existing collisions.
+
 ## Typed and filtered subscriptions
 
 Implement `ISubscription<TEvent>` and register it with both type parameters to receive typed payloads without

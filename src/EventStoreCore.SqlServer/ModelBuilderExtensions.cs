@@ -1,5 +1,7 @@
 using EventStoreCore;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
+using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
 namespace EventStoreCore.SqlServer;
 
@@ -14,8 +16,8 @@ public static class ModelBuilderExtensions
     /// <remarks>
     /// Logical event names retain the <c>nvarchar(max)</c> storage used in 1.0.1.
     /// The sequence index includes the full name as a non-key column.
-    /// Scheduler claims use a nonclustered key with ordinal name comparison.
-    /// Existing scheduler tables require an application migration.
+    /// Scheduler claims, subscriptions and projection statuses use nonclustered keys
+    /// with ordinal name comparison. Existing tables require an application migration.
     /// </remarks>
     /// <param name="modelBuilder">The model builder.</param>
     public static void UseEventStore(this ModelBuilder modelBuilder)
@@ -24,6 +26,8 @@ public static class ModelBuilderExtensions
         global::EventStoreCore.ModelBuilderExtensions.ConfigureEventStoreModel(modelBuilder,
             entity => entity.HasIndex(e => e.Sequence).IncludeProperties(e => e.TypeName));
         ConfigureCommitOrderedSequences(modelBuilder, includesEvents: true, includesOutbox: false);
+        ConfigureCheckpoint(modelBuilder.Entity<DbSubscription>());
+        ConfigureCheckpoint(modelBuilder.Entity<DbProjectionStatus>());
 
         modelBuilder.Entity<DbEvent>(entity =>
         {
@@ -72,7 +76,8 @@ public static class ModelBuilderExtensions
     /// </summary>
     /// <remarks>
     /// Outbox event names use <c>nvarchar(max)</c>. The sequence index includes
-    /// the full name as a non-key column.
+    /// the full name as a non-key column. The subscription key uses ordinal name
+    /// comparison and requires a migration for existing tables.
     /// </remarks>
     /// <param name="modelBuilder">The model builder.</param>
     public static void UseEntityOutbox(this ModelBuilder modelBuilder)
@@ -81,6 +86,26 @@ public static class ModelBuilderExtensions
             entity => entity.HasIndex(message => message.Sequence).IncludeProperties(message => message.TypeName));
         ConfigureCommitOrderedSequences(modelBuilder, includesEvents: false, includesOutbox: true);
         ConfigureOutboxProviderTypes(modelBuilder);
+        ConfigureCheckpoint(modelBuilder.Entity<DbOutboxSubscription>());
+    }
+
+    private static void ConfigureCheckpoint<TEntity>(EntityTypeBuilder<TEntity> entity) where TEntity : class
+    {
+        var name = CheckpointNames.NameProperty<TEntity>();
+        // SQL Server's default EF key comparer also folds case in the change tracker.
+        entity.Property<string>(name)
+            .HasMaxLength(500)
+            .UseCollation("Latin1_General_100_BIN2")
+            .Metadata.SetValueComparer(new ValueComparer<string>(favorStructuralComparisons: false));
+
+        // BIN2 still pads trailing spaces. Both lookups and EF writes need the original length.
+        entity.Property<int>(CheckpointNames.LengthProperty)
+            .HasComputedColumnSql($"ISNULL(DATALENGTH([{name}]) / 2, 0)", stored: true)
+            .ValueGeneratedOnAdd();
+
+        // The full key is 1,024 bytes, above the 900-byte clustered index limit.
+        entity.HasKey(name, nameof(DbSubscription.CheckpointScope), nameof(DbSubscription.TenantId), CheckpointNames.LengthProperty)
+            .IsClustered(false);
     }
 
     private static void ConfigureCommitOrderedSequences(

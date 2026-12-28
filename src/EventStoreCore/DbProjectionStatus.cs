@@ -12,6 +12,8 @@ public sealed class DbProjectionStatus
     /// </summary>
     public string ProjectionName { get; set; } = null!;
 
+    internal int NameLength { get; private set; }
+
     /// <summary>
     /// Whether this checkpoint is shared globally or belongs to a tenant.
     /// </summary>

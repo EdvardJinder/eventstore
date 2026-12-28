@@ -622,9 +622,15 @@ Projection rebuild remains global because `IProjection<TSnapshot>.ClearAsync` ha
 
 ### Migration steps
 
-1. Add `CheckpointScope` and `TenantId` columns to `Subscriptions` and `ProjectionStatuses`.
-2. Backfill existing rows with `CheckpointScope.Global` and `TenantId = Guid.Empty`.
-3. Update the primary keys to `(SubscriptionAssemblyQualifiedName, CheckpointScope, TenantId)` and `(ProjectionName, CheckpointScope, TenantId)`.
+For schemas that predate tenant-scoped checkpoints, add `CheckpointScope` and `TenantId` to
+`Subscriptions` and `ProjectionStatuses`. Backfill existing rows with `CheckpointScope.Global` and
+`TenantId = Guid.Empty`. The keys include the name, scope and tenant. Version 1.0.1 already contains
+these columns.
+
+**SQL Server** requires an [application migration for checkpoint names](src/EventStoreCore.SqlServer/README.md#upgrading-checkpoint-names)
+when upgrading from 1.0.1 or a beta. The nonclustered keys also include a computed `NameLength`.
+This applies to `OutboxSubscriptions` when using the entity outbox. Check existing read models and
+deliveries if names could have shared a checkpoint under the previous collation.
 
 ## Event type names
 

@@ -8,9 +8,11 @@ using EventStoreCore.Abstractions;
 public sealed class DbSubscription
 {
     /// <summary>
-    /// The subscription's assembly-qualified type name.
+    /// The logical name or, by default, the subscription's assembly-qualified type name.
     /// </summary>
     public string SubscriptionAssemblyQualifiedName { get; set; } = null!;
+
+    internal int NameLength { get; private set; }
 
     /// <summary>
     /// Whether this checkpoint is shared globally or belongs to a tenant.
