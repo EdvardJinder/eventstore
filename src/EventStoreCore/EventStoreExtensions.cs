@@ -20,11 +20,7 @@ public static class EventStoreExtensions
        Action<IEventStoreBuilder>? configure = null
            )
     {
-        services.TryAddSingleton(sp => new EventTypeRegistry(
-            sp.GetServices<EventTypeRegistration>(),
-            sp.GetServices<EventTypeAliasRegistration>(),
-            sp.GetServices<EventUpcasterRegistration>(),
-            sp.GetServices<EventSchemaUpcasterRegistration>()));
+        services.TryAddEventTypeRegistry();
         services.TryAddSingleton<SnapshotRegistry>();
         services.TryAddSingleton<IEventStoreSerializer, SystemTextJsonEventStoreSerializer>();
 
@@ -33,6 +29,15 @@ public static class EventStoreExtensions
         configure?.Invoke(builder);
 
         return services;
+    }
+
+    internal static void TryAddEventTypeRegistry(this IServiceCollection services)
+    {
+        services.TryAddSingleton(sp => new EventTypeRegistry(
+            sp.GetServices<EventTypeRegistration>(),
+            sp.GetServices<EventTypeAliasRegistration>(),
+            sp.GetServices<EventUpcasterRegistration>(),
+            sp.GetServices<EventSchemaUpcasterRegistration>()));
     }
 }
 
