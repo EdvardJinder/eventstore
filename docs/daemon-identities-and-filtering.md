@@ -124,8 +124,34 @@ After correcting the registration, upcaster or serializer, call
 An inline projection reads all matching streams before applying any changes to its snapshots. If other
 interceptors have already changed tracked entities, use a fresh context for the retry.
 
-Older versions could silently advance past a known event that failed to load. Upgrading does not rewind
-those checkpoints. Check the affected read models against the event log and rebuild them if needed.
+### Skipping a failed event
+
+`IProjectionManager.SkipFailedEventAsync` skips just the recorded failure. Under the projection lock it
+replays matching events between the last committed position and the failure, using the same tenant scope,
+filters, upcasters and projection handler as the daemon. The replay and the position change commit together.
+For example, if event 2 fails in a batch of 1, 2 and 3, the skip applies event 1 and advances to 2. The daemon
+then resumes with event 3. If replaying event 1 fails, the original fault and position remain available for retry.
+
+Earlier versions could miss valid events before a skipped event or silently advance past a known event that
+failed to load. Upgrading does not rewind those checkpoints. Check the affected read models against the
+event log and rebuild them if needed.
+
+### Rebuilding an eventual projection
+
+A manual `RebuildAsync` and an automatic version change both wrap the checkpoint reset and `ClearAsync` in
+one database transaction. Use the supplied projection context for all data changes. A failed or canceled
+clear leaves the previous read model, version, status and rebuild timestamps in place. A manual call
+propagates the error. An existing `Active` status still describes the previous generation. Call
+`RebuildAsync` again explicitly after fixing the failure. An automatic rebuild retries on the next poll while
+the versions differ. Once the reset commits, the daemon replays from the new checkpoint, including after
+a restart.
+
+Manual rebuild and skip operations run in their own DI scopes. Keep projection work deterministic.
+A rollback cannot undo calls to external systems. Rebuilds clear the entire projection and reset
+all tenant checkpoints when per-tenant processing is enabled. The daemon defers new tenants discovered
+during a rebuild until a later poll. It releases the discovery lock before taking any tenant locks, so
+normal processing of separate tenants can continue in parallel. Upgrade all workers before running a rebuild
+while new tenants are arriving. Automatic rebuilds require global checkpoints.
 
 ## Telemetry and time
 

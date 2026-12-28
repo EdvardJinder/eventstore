@@ -292,6 +292,7 @@ public sealed class ProjectionDaemon<TDbContext> : BackgroundService
     {
         _logger.LogInformation("Initiating rebuild for projection {Projection}", projection.Name);
 
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(ct);
 
         // Update status to rebuilding
         status.State = ProjectionState.Rebuilding;
@@ -313,6 +314,7 @@ public sealed class ProjectionDaemon<TDbContext> : BackgroundService
         _logger.LogInformation("Clearing data for projection {Projection}", projection.Name);
         await projection.ClearAction(dbContext, services, ct);
         await dbContext.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
 
         _logger.LogInformation("Rebuild initiated for projection {Projection}, replaying {Total} events", 
             projection.Name, status.TotalEvents);
@@ -406,15 +408,11 @@ public sealed class ProjectionDaemon<TDbContext> : BackgroundService
         }
 
         var events = await projection.Options
-            .ApplyPersistedFilters(unprocessedEvents)
+            .ApplyPersistedFilters(unprocessedEvents, dbContext)
             .Where(e => e.Sequence <= headSequence.Value)
             .OrderBy(e => e.Sequence)
             .Take(_options.BatchSize)
             .ToListAsync(ct);
-
-        var registry = _serviceProvider.GetService<EventTypeRegistry>();
-        var serializer = _serviceProvider.GetService<IEventStoreSerializer>()
-            ?? new SystemTextJsonEventStoreSerializer();
 
         if (events.Count > 0)
         {
@@ -427,45 +425,7 @@ public sealed class ProjectionDaemon<TDbContext> : BackgroundService
 
         try
         {
-            foreach (var dbEvent in events)
-            {
-                var @event = dbEvent.ToEvent(registry, serializer, projection.Options.ShouldIgnoreUnknown);
-                if (@event is null)
-                {
-                    _logger.LogDebug(
-                        "Skipping unresolvable event type {TypeName} at sequence {Sequence} for projection {Projection}",
-                        dbEvent.TypeName, dbEvent.Sequence, projection.Name);
-                    status.Position = dbEvent.Sequence;
-                    continue;
-                }
-
-                // Check if this event type is handled by the projection
-                if (!projection.Options.IsHandled(@event.EventType))
-                {
-                    status.Position = dbEvent.Sequence;
-                    continue;
-                }
-
-                // Get the key for this event
-                var keySelector = projection.Options.GetKeySelector(@event.EventType);
-                var key = keySelector((IEvent<object>)@event);
-
-                // Get or create the snapshot
-                var snapshot = await projection.GetOrCreateSnapshotAction(dbContext, key, ct);
-                var isNew = dbContext.Entry(snapshot).State == EntityState.Detached;
-
-                // Apply the event
-                await projection.EvolveAction(dbContext, services, snapshot, @event, ct);
-
-                // Add snapshot if it was new
-                if (isNew)
-                {
-                    projection.AddSnapshotAction(dbContext, snapshot);
-                }
-
-                status.Position = dbEvent.Sequence;
-                status.LastProcessedAt = _timeProvider.GetUtcNow();
-            }
+            await projection.ApplyEventsAsync(dbContext, services, status, events, _logger, ct);
 
             if (events.Count < _options.BatchSize)
             {
@@ -558,9 +518,21 @@ public sealed class ProjectionDaemon<TDbContext> : BackgroundService
             .Distinct()
             .ToListAsync(ct);
 
-        return eventTenantIds
-            .Concat(checkpointTenantIds)
-            .Distinct()
+        var known = checkpointTenantIds.ToHashSet();
+        if (eventTenantIds.Any(tenantId => !known.Contains(tenantId)))
+        {
+            // A rebuild locks tenants from its own discovery query, then clears the
+            // entire view. Admit new tenants only when no such clear is in progress.
+            // A later rebuild will see their committed events and take their locks.
+            await using var discovery = await _distributedLockProvider.TryAcquireLockAsync(
+                $"projection-rebuild:{projectionName}", TimeSpan.Zero, ct);
+            if (discovery is not null)
+            {
+                known.UnionWith(eventTenantIds);
+            }
+        }
+
+        return known
             .OrderBy(tenantId => tenantId)
             .Select(CheckpointScopeKey.Tenant)
             .ToArray();

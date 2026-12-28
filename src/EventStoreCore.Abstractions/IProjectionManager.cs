@@ -45,7 +45,8 @@ public interface IProjectionManager
 
     /// <summary>
     /// Triggers a rebuild of the specified projection.
-    /// This will clear all projection data and replay all events from the beginning.
+    /// Clearing projection data and resetting checkpoints commit together before replay starts.
+    /// If clearing fails, retry the rebuild explicitly.
     /// </summary>
     /// <param name="projectionName">The name of the projection to rebuild.</param>
     /// <param name="ct">Cancellation token.</param>
@@ -106,14 +107,16 @@ public interface IProjectionManager
     }
 
     /// <summary>
-    /// Skips the failed event and resumes processing from the next event.
+    /// Replays earlier matching events rolled back with the failed batch and skips the failed event.
+    /// A replay failure leaves the original fault and checkpoint in place.
     /// </summary>
     /// <param name="projectionName">The name of the projection.</param>
     /// <param name="ct">Cancellation token.</param>
     Task SkipFailedEventAsync(string projectionName, CancellationToken ct = default);
 
     /// <summary>
-    /// Skips the failed tenant-scoped event and resumes processing from the next event.
+    /// Replays earlier matching events rolled back for this tenant and skips the failed event.
+    /// A replay failure leaves the original tenant fault and checkpoint in place.
     /// </summary>
     /// <param name="projectionName">The name of the projection.</param>
     /// <param name="tenantId">The tenant identifier for the checkpoint scope.</param>
