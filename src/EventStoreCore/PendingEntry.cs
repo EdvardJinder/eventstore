@@ -5,42 +5,62 @@ namespace EventStoreCore;
 
 // Preserve application changes while an EventStore operation saves its own rows.
 internal sealed record PendingEntry(
-    object Entity,
+    EntityEntry TrackedEntry,
     EntityState State,
     PropertyValues CurrentValues,
-    PropertyValues OriginalValues)
+    PropertyValues OriginalValues,
+    string[] ModifiedProperties)
 {
-    internal static IReadOnlyList<PendingEntry> Capture(DbContext db) =>
+    internal object Entity => TrackedEntry.Entity;
+
+    internal static IReadOnlyList<PendingEntry> Capture(DbContext db, object? except = null) =>
         db.ChangeTracker.Entries()
-            .Where(entry => IsPending(entry.State))
+            .Where(entry => IsPending(entry.State) && !ReferenceEquals(entry.Entity, except))
             .Select(entry => new PendingEntry(
-                entry.Entity,
+                entry,
                 entry.State,
                 entry.CurrentValues.Clone(),
-                entry.OriginalValues.Clone()))
+                entry.OriginalValues.Clone(),
+                entry.State == EntityState.Modified
+                    ? entry.Properties.Where(p => p.IsModified).Select(p => p.Metadata.Name).ToArray()
+                    : []))
             .ToArray();
 
-    internal static void Suppress(DbContext db, IEnumerable<PendingEntry> entries)
+    internal static void Suppress(IEnumerable<PendingEntry> entries)
     {
         foreach (var entry in entries)
         {
-            db.Entry(entry.Entity).State = entry.State == EntityState.Added
+            entry.TrackedEntry.State = entry.State == EntityState.Added
                 ? EntityState.Detached
                 : EntityState.Unchanged;
         }
     }
 
-    internal static void Restore(DbContext db, IEnumerable<PendingEntry> entries)
+    internal static void Restore(IEnumerable<PendingEntry> entries)
     {
         foreach (var entry in entries)
         {
-            var trackedEntry = db.Entry(entry.Entity);
-            if (entry.State != EntityState.Added)
+            // Reattach the same entry so references held by the caller stay valid.
+            var trackedEntry = entry.TrackedEntry;
+            if (entry.State == EntityState.Added)
             {
-                trackedEntry.CurrentValues.SetValues(entry.CurrentValues);
-                trackedEntry.OriginalValues.SetValues(entry.OriginalValues);
+                trackedEntry.State = EntityState.Added;
+                continue;
             }
-            trackedEntry.State = entry.State;
+
+            trackedEntry.CurrentValues.SetValues(entry.CurrentValues);
+            trackedEntry.OriginalValues.SetValues(entry.OriginalValues);
+            if (entry.State == EntityState.Modified)
+            {
+                foreach (var name in entry.ModifiedProperties)
+                {
+                    trackedEntry.Property(name).IsModified = true;
+                }
+            }
+            else
+            {
+                trackedEntry.State = entry.State;
+            }
         }
     }
 

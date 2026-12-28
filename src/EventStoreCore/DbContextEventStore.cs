@@ -319,7 +319,7 @@ public sealed class DbContextEventStore(DbContext db) : IEventStore
 
         var previousVersion = stream.CurrentVersion;
         new DbContextStream(stream, db).Append(eventList);
-        PendingEntry.Suppress(db, pendingChanges);
+        PendingEntry.Suppress(pendingChanges);
 
         try
         {
@@ -374,7 +374,7 @@ public sealed class DbContextEventStore(DbContext db) : IEventStore
         }
         finally
         {
-            PendingEntry.Restore(db, pendingChanges);
+            PendingEntry.Restore(pendingChanges);
         }
     }
 
